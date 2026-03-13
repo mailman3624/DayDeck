@@ -14,8 +14,11 @@ import {
   updateProfile,
   User,
 } from 'firebase/auth';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 
-import { auth, isFirebaseConfigured } from '@/lib/firebase';
+import { auth, db, isFirebaseConfigured } from '@/lib/firebase';
+import { resetGoogleSignInSession } from '@/hooks/use-google-sign-in';
+import { AppUserProfile, buildDefaultUserProfile } from '@/lib/user-profile';
 
 type RegisterParams = {
   email: string;
@@ -25,6 +28,7 @@ type RegisterParams = {
 
 type AuthContextValue = {
   user: User | null;
+  profile: AppUserProfile | null;
   authReady: boolean;
   isConfigured: boolean;
   signIn: (email: string, password: string) => Promise<void>;
@@ -36,6 +40,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: PropsWithChildren) {
   const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<AppUserProfile | null>(null);
   const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
 
   useEffect(() => {
@@ -43,8 +48,32 @@ export function AuthProvider({ children }: PropsWithChildren) {
       return;
     }
 
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
+
+      if (!nextUser || !db) {
+        setProfile(null);
+        setAuthReady(true);
+        return;
+      }
+
+      const profileRef = doc(db, 'users', nextUser.uid);
+      const profileSnapshot = await getDoc(profileRef);
+
+      if (profileSnapshot.exists()) {
+        setProfile(profileSnapshot.data() as AppUserProfile);
+        setAuthReady(true);
+        return;
+      }
+
+      const fallbackProfile = buildDefaultUserProfile({
+        uid: nextUser.uid,
+        email: nextUser.email,
+        displayName: nextUser.displayName,
+      });
+
+      await setDoc(profileRef, fallbackProfile);
+      setProfile(fallbackProfile);
       setAuthReady(true);
     });
 
@@ -54,6 +83,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
+      profile,
       authReady,
       isConfigured: isFirebaseConfigured,
       signIn: async (email, password) => {
@@ -75,6 +105,17 @@ export function AuthProvider({ children }: PropsWithChildren) {
             displayName: fullName.trim(),
           });
         }
+
+        if (db) {
+          const nextProfile = buildDefaultUserProfile({
+            uid: credential.user.uid,
+            email: credential.user.email,
+            displayName: fullName?.trim() || credential.user.displayName,
+          });
+
+          await setDoc(doc(db, 'users', credential.user.uid), nextProfile);
+          setProfile(nextProfile);
+        }
       },
       signOut: async () => {
         if (!auth) {
@@ -82,9 +123,11 @@ export function AuthProvider({ children }: PropsWithChildren) {
         }
 
         await firebaseSignOut(auth);
+        await resetGoogleSignInSession();
+        setProfile(null);
       },
     }),
-    [authReady, user]
+    [authReady, profile, user]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

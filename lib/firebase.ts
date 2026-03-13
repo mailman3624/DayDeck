@@ -7,6 +7,7 @@ import {
   initializeAuth,
   signInWithCredential,
 } from 'firebase/auth';
+import { getFirestore } from 'firebase/firestore';
 
 const firebaseConfig = {
   apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY || 'AIzaSyDDp0phA_OkOdo1I7h8gMphIO2MwWm0Lg8',
@@ -54,7 +55,9 @@ const auth = app
     })()
   : null;
 
-export { auth, hasConfig as isFirebaseConfigured };
+const db = app ? getFirestore(app) : null;
+
+export { auth, db, hasConfig as isFirebaseConfigured };
 export const googleWebClientId =
   process.env.EXPO_PUBLIC_FIREBASE_WEB_CLIENT_ID ||
   '480557283034-o87csp4v7nleseajtravnfg27altsf3k.apps.googleusercontent.com';

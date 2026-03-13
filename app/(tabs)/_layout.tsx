@@ -7,6 +7,7 @@ import { useAuth } from '@/providers/auth-provider';
 
 const ACTIVE_COLOR = '#3B82F6';
 const INACTIVE_COLOR = '#A0A4AB';
+const CREATE_BUTTON_COLOR = '#5AA9FF';
 
 export default function TabsLayout() {
   const { authReady, user } = useAuth();
@@ -24,7 +25,7 @@ export default function TabsLayout() {
   }
 
   return (
-    <Tabs
+      <Tabs
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: ACTIVE_COLOR,
@@ -55,9 +56,13 @@ export default function TabsLayout() {
         name="create"
         options={{
           title: 'Create',
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="add-circle-outline" size={size} color={color} />
+          tabBarLabel: '',
+          tabBarIcon: ({ focused }) => (
+            <View style={[styles.createButton, focused && styles.createButtonActive]}>
+              <Ionicons name="add" size={26} color="#FFFFFF" />
+            </View>
           ),
+          tabBarItemStyle: styles.createTabItem,
         }}
       />
       <Tabs.Screen
@@ -66,6 +71,15 @@ export default function TabsLayout() {
           title: 'Dashboard',
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="grid-outline" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="menu"
+        options={{
+          title: 'Menu',
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="menu-outline" size={size} color={color} />
           ),
         }}
       />
@@ -97,5 +111,22 @@ const styles = StyleSheet.create({
   },
   tabItem: {
     paddingVertical: 4,
+  },
+  createTabItem: {
+    paddingVertical: 0,
+  },
+  createButton: {
+    width: 54,
+    height: 54,
+    marginTop: 5,
+    borderRadius: 27,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: CREATE_BUTTON_COLOR,
+    borderWidth: 2,
+    borderColor: '#DCEEFF',
+  },
+  createButtonActive: {
+    backgroundColor: '#3B82F6',
   },
 });

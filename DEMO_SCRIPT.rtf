@@ -1,0 +1,84 @@
+{\rtf1\ansi\deff0
+{\fonttbl{\f0 Arial;}}
+\fs24
+\b DayDeck Demo Notes\par
+\b0
+\par
+\b 1. What The App Can Do Now\par
+\b0
+\par
+\bullet\tab Authentication with Firebase Auth is working: welcome, register, login, sign out, and protected tabs.\par
+\bullet\tab Email/password auth is ready. Google and Facebook sign-in buttons exist in the login flow when provider setup is complete.\par
+\bullet\tab User profile data is separated from Firebase Auth and stored in Firestore users/{uid} with role and sellerStatus.\par
+\bullet\tab Home tab shows real data from Firestore for owned decks, cards built, due today, and review due today.\par
+\bullet\tab Home and MyDeck auto-refresh every 30 seconds while open, so due cards can appear without manual refresh.\par
+\bullet\tab MyDeck loads real decks from Firestore, shows due counts, continue review, edit deck, and delete deck.\par
+\bullet\tab Create tab now uses real deck data for draft counts, cards in progress, and continue editing.\par
+\bullet\tab Create Deck screen supports real Firestore draft creation and note creation.\par
+\bullet\tab Single note creation is supported with Front, Back, Extra, note type selection, and live preview.\par
+\bullet\tab Bulk note creation is supported with a mobile-friendly multi-row form instead of paste syntax.\par
+\bullet\tab Existing decks can be reopened for editing with deck name, description, and note type preloaded.\par
+\bullet\tab Study screen uses real notes from Firestore, not mock cards.\par
+\bullet\tab Spaced repetition scheduling is partially implemented: Again = 1 minute, Hard = 10 minutes, Good = 1 day, Easy = 4 days.\par
+\bullet\tab Study queue prioritizes learning first, then review due cards, then new cards, with light non-rigid ordering inside each group.\par
+\bullet\tab Profile screen is redesigned and shows account info, role, seller status, sign-in method, and sign out.\par
+\par
+\b 2. What Is Still Partial Or Placeholder\par
+\b0
+\par
+\bullet\tab Dashboard tab is still a placeholder.\par
+\bullet\tab Menu tab is still a placeholder.\par
+\bullet\tab Seller verification is only represented as status UI right now. Full onboarding and admin approval flow are not finished.\par
+\bullet\tab Marketplace content on Home such as popular decks, recommended decks, categories, and flash sale is still static/mock content.\par
+\bullet\tab CSV file import is not implemented yet. Only single add and multi-row bulk add are ready.\par
+\bullet\tab Profile photo upload is not implemented yet.\par
+\bullet\tab Forgot password flow is not implemented yet.\par
+\bullet\tab Scheduling is MVP-level and not full Anki/FSRS parity yet.\par
+\par
+\b 3. Suggested Demo Flow\par
+\b0
+\par
+\bullet\tab Start at the splash or welcome screen and explain that DayDeck is a flashcard creation and review app.\par
+\bullet\tab Show register or login, then mention Firebase Auth and Firestore-backed user profiles.\par
+\bullet\tab Land on Home and explain that the key stats are real: due today, owned decks, and cards built.\par
+\bullet\tab Open MyDeck and show that decks are loaded from Firestore, not mock data.\par
+\bullet\tab Open an existing deck for editing from Create or MyDeck.\par
+\bullet\tab Show the deck builder: deck name, description, note type, single note mode, and live preview.\par
+\bullet\tab Switch to Bulk mode and show how multiple rows can be added at once on mobile.\par
+\bullet\tab Add a few notes, save the draft, and go back to MyDeck.\par
+\bullet\tab Open Study and show a real study session with Front, Back, Extra, and Again/Hard/Good/Easy grading.\par
+\bullet\tab Explain that grading now writes back schedule timing to Firestore.\par
+\bullet\tab Return to MyDeck or Home and show that due counts update from live app data.\par
+\bullet\tab Open Profile and show account role, seller status, and sign out flow.\par
+\par
+\b 4. Short Demo Script\par
+\b0
+\par
+Hello everyone. This is DayDeck, a mobile flashcard app built with Expo React Native, Firebase Auth, and Firestore.\par
+\par
+First, users can register or sign in. Authentication is already connected to Firebase, and each user also gets an app profile stored separately in Firestore. That profile includes role and seller status, so the product can grow into a creator marketplace later.\par
+\par
+After login, the app opens into the main tab flow. On the Home screen, the stats here are pulled from real Firestore data, not mock values. We show how many decks the user owns, how many cards have been created, and how many cards are due today.\par
+\par
+In MyDeck, users can see the decks they have already created. From here they can continue studying, reopen a deck for editing, or delete a deck. The due counts on this page refresh automatically, so if a card becomes due later, the UI updates without manual refresh.\par
+\par
+If I go to Create, this is the creator workspace. It now loads real deck data from Firestore. I can create a new deck or continue editing an existing one. Inside the builder, I can name the deck, set a description, choose a note type, and add notes either one by one or in bulk.\par
+\par
+The bulk flow was redesigned for mobile. Instead of forcing users to paste special formatting, they can fill multiple rows with Front, Back, and optional Extra fields, then save many notes in one action.\par
+\par
+Once notes are saved, I can open Study. This screen now uses real notes from Firestore and supports a spaced repetition flow inspired by Anki. When I rate a card as Again, Hard, Good, or Easy, the app stores a new due time. Right now the intervals are MVP defaults: 1 minute, 10 minutes, 1 day, and 4 days.\par
+\par
+The queue also follows study logic: learning cards come first, then review due cards, then new cards. So the app is already moving beyond static UI into real study behavior.\par
+\par
+Finally, the Profile screen shows live account data such as display name, email, role, seller status, and sign-in method. Some areas are still intentionally marked for the next phase, including Dashboard, Menu, seller verification flow, CSV import, and profile photo upload.\par
+\par
+So in summary, the current demo already covers the full core loop: authentication, creating decks, adding notes, reopening drafts, studying real cards, and syncing review state through Firebase.\par
+\par
+\b 5. Safe Talking Points If Asked What Is Not Finished\par
+\b0
+\par
+\bullet\tab The core learning loop is functional now. Marketplace and seller tools are the next layer.\par
+\bullet\tab Spaced repetition is implemented as an MVP and can be upgraded toward full Anki-like or FSRS scheduling later.\par
+\bullet\tab The app already uses real Firebase data for auth, decks, notes, and due counts.\par
+\bullet\tab Some discovery and marketplace surfaces are still presentational while the data model expands.\par
+}

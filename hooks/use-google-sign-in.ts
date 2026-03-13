@@ -5,6 +5,18 @@ import { googleWebClientId, signInWithGoogleIdToken } from '@/lib/firebase';
 
 let isGoogleConfigured = false;
 
+function ensureGoogleConfigured() {
+  if (isGoogleConfigured) {
+    return;
+  }
+
+  GoogleSignin.configure({
+    webClientId: googleWebClientId,
+  });
+
+  isGoogleConfigured = true;
+}
+
 function getGoogleErrorMessage(error: unknown) {
   if (
     typeof error === 'object' &&
@@ -36,15 +48,7 @@ export function useGoogleSignIn() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (isGoogleConfigured) {
-      return;
-    }
-
-    GoogleSignin.configure({
-      webClientId: googleWebClientId,
-    });
-
-    isGoogleConfigured = true;
+    ensureGoogleConfigured();
   }, []);
 
   return {
@@ -79,4 +83,21 @@ export function useGoogleSignIn() {
       }
     },
   };
+}
+
+export async function resetGoogleSignInSession() {
+  ensureGoogleConfigured();
+
+  try {
+    const hasPreviousSignIn = await GoogleSignin.hasPreviousSignIn();
+
+    if (!hasPreviousSignIn) {
+      return;
+    }
+
+    await GoogleSignin.revokeAccess();
+    await GoogleSignin.signOut();
+  } catch {
+    // Ignore provider cleanup failures so app sign-out can still complete.
+  }
 }
