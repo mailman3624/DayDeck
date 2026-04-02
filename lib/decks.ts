@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   increment,
   query,
   serverTimestamp,
@@ -35,6 +36,21 @@ export type CreateDeckNoteParams = {
 };
 
 export type DeckVisibility = 'private' | 'public';
+export type DeckSaleStatus = 'draft' | 'listed' | 'paused';
+
+export type MarketplaceDeckRecord = {
+  id: string;
+  ownerId: string;
+  title: string;
+  description: string;
+  creator: string;
+  noteType: NoteTypeId;
+  cardCount: number;
+  noteCount: number;
+  isPaid: boolean;
+  priceCoins: number;
+  publishedAt?: Date | null;
+};
 
 export type DeckRecord = {
   id: string;
@@ -43,8 +59,12 @@ export type DeckRecord = {
   description: string;
   noteType: NoteTypeId;
   visibility: DeckVisibility;
+  saleStatus: DeckSaleStatus;
+  isPaid: boolean;
+  priceCoins: number;
   cardCount: number;
   noteCount: number;
+  publishedAt?: Date | null;
   createdAt?: Date | null;
   updatedAt?: Date | null;
 };
@@ -106,6 +126,10 @@ function readNumber(value: unknown, fallback = 0) {
   return typeof value === 'number' ? value : fallback;
 }
 
+function readBoolean(value: unknown, fallback = false) {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
 function readDate(value: unknown) {
   if (value instanceof Date) {
     return value;
@@ -150,6 +174,10 @@ export async function createDeckDraft(params: CreateDeckParams) {
     description: params.description.trim(),
     noteType: params.noteType,
     visibility: 'private',
+    saleStatus: 'draft',
+    isPaid: false,
+    priceCoins: 0,
+    publishedAt: null,
     cardCount: 0,
     noteCount: 0,
     createdAt: serverTimestamp(),
@@ -197,22 +225,28 @@ export async function getUserDecks(ownerId: string) {
   const decksQuery = query(collection(db, 'decks'), where('ownerId', '==', ownerId));
   const snapshot = await getDocs(decksQuery);
 
-  const decks = snapshot.docs.map((deckDoc) => {
-    const data = deckDoc.data() as FirestoreRecord;
+  const decks = snapshot.docs
+    .filter((deckDoc) => !readBoolean((deckDoc.data() as FirestoreRecord).isDeleted))
+    .map((deckDoc) => {
+      const data = deckDoc.data() as FirestoreRecord;
 
-    return {
-      id: deckDoc.id,
-      ownerId: readString(data.ownerId),
-      title: readString(data.title),
-      description: readString(data.description),
-      noteType: (readString(data.noteType) || 'basic') as NoteTypeId,
-      visibility: (readString(data.visibility) || 'private') as DeckVisibility,
-      cardCount: readNumber(data.cardCount),
-      noteCount: readNumber(data.noteCount),
-      createdAt: readDate(data.createdAt),
-      updatedAt: readDate(data.updatedAt),
-    } satisfies DeckRecord;
-  });
+      return {
+        id: deckDoc.id,
+        ownerId: readString(data.ownerId),
+        title: readString(data.title),
+        description: readString(data.description),
+        noteType: (readString(data.noteType) || 'basic') as NoteTypeId,
+        visibility: (readString(data.visibility) || 'private') as DeckVisibility,
+        saleStatus: (readString(data.saleStatus) || 'draft') as DeckSaleStatus,
+        isPaid: readBoolean(data.isPaid),
+        priceCoins: readNumber(data.priceCoins),
+        cardCount: readNumber(data.cardCount),
+        noteCount: readNumber(data.noteCount),
+        publishedAt: readDate(data.publishedAt),
+        createdAt: readDate(data.createdAt),
+        updatedAt: readDate(data.updatedAt),
+      } satisfies DeckRecord;
+    });
 
   return decks.sort((left, right) => {
     const leftTime = left.updatedAt?.getTime() ?? 0;
@@ -247,8 +281,11 @@ export async function getDeckById(deckId: string) {
     return null;
   }
 
-  const data = snapshot.data();
-  const deckData = data as FirestoreRecord;
+  const deckData = snapshot.data() as FirestoreRecord;
+
+  if (readBoolean(deckData.isDeleted)) {
+    return null;
+  }
 
   return {
     id: snapshot.id,
@@ -257,8 +294,12 @@ export async function getDeckById(deckId: string) {
     description: readString(deckData.description),
     noteType: (readString(deckData.noteType) || 'basic') as NoteTypeId,
     visibility: (readString(deckData.visibility) || 'private') as DeckVisibility,
+    saleStatus: (readString(deckData.saleStatus) || 'draft') as DeckSaleStatus,
+    isPaid: readBoolean(deckData.isPaid),
+    priceCoins: readNumber(deckData.priceCoins),
     cardCount: readNumber(deckData.cardCount),
     noteCount: readNumber(deckData.noteCount),
+    publishedAt: readDate(deckData.publishedAt),
     createdAt: readDate(deckData.createdAt),
     updatedAt: readDate(deckData.updatedAt),
   } satisfies DeckRecord;
@@ -291,6 +332,89 @@ export async function getUserDeckDueCounts(ownerId: string) {
   return Object.fromEntries(entries);
 }
 
+
+export async function getMarketplaceDecks(maxItems = 8) {
+  if (!db) {
+    throw new Error('Firestore is not configured yet.');
+  }
+
+  const decksQuery = query(
+    collection(db, 'decks'),
+    where('visibility', '==', 'public'),
+    where('saleStatus', '==', 'listed'),
+    limit(Math.max(1, maxItems * 2))
+  );
+  const snapshot = await getDocs(decksQuery);
+
+  const deckEntries = snapshot.docs
+    .map((deckDoc) => {
+      const data = deckDoc.data() as FirestoreRecord;
+
+      return {
+        id: deckDoc.id,
+        ownerId: readString(data.ownerId),
+        title: readString(data.title),
+        description: readString(data.description),
+        noteType: (readString(data.noteType) || 'basic') as NoteTypeId,
+        cardCount: readNumber(data.cardCount),
+        noteCount: readNumber(data.noteCount),
+        isPaid: readBoolean(data.isPaid),
+        priceCoins: readNumber(data.priceCoins),
+        saleStatus: (readString(data.saleStatus) || 'draft') as DeckSaleStatus,
+        publishedAt: readDate(data.publishedAt),
+        isDeleted: readBoolean(data.isDeleted),
+      };
+    })
+    .filter((deck) => !deck.isDeleted && deck.saleStatus === 'listed' && deck.title.trim())
+    .sort((left, right) => (right.publishedAt?.getTime() ?? 0) - (left.publishedAt?.getTime() ?? 0))
+    .slice(0, maxItems);
+
+  const creatorById = Object.fromEntries(
+    deckEntries.map((deck) => [deck.ownerId, deck.ownerId ? `Creator ${deck.ownerId.slice(0, 6)}` : 'DayDeck Creator'] as const)
+  );
+
+  return deckEntries.map((deck) => ({
+    id: deck.id,
+    ownerId: deck.ownerId,
+    title: deck.title,
+    description: deck.description,
+    creator: creatorById[deck.ownerId] || 'DayDeck Creator',
+    noteType: deck.noteType,
+    cardCount: deck.cardCount,
+    noteCount: deck.noteCount,
+    isPaid: deck.isPaid,
+    priceCoins: deck.priceCoins,
+    publishedAt: deck.publishedAt,
+  })) satisfies MarketplaceDeckRecord[];
+}
+
+
+export async function getMarketplaceDeckById(deckId: string) {
+  const deck = await getDeckById(deckId);
+
+  if (!deck) {
+    return null;
+  }
+
+  if (deck.saleStatus !== 'listed' || !deck.title.trim()) {
+    return null;
+  }
+
+  return {
+    id: deck.id,
+    ownerId: deck.ownerId,
+    title: deck.title,
+    description: deck.description,
+    creator: deck.ownerId ? `Creator ${deck.ownerId.slice(0, 6)}` : 'DayDeck Creator',
+    noteType: deck.noteType,
+    cardCount: deck.cardCount,
+    noteCount: deck.noteCount,
+    isPaid: deck.isPaid,
+    priceCoins: deck.priceCoins,
+    publishedAt: deck.publishedAt,
+  } satisfies MarketplaceDeckRecord;
+}
+
 export async function updateDeckNoteReview(params: {
   deckId: string;
   noteId: string;
@@ -317,6 +441,47 @@ export async function updateDeckNoteReview(params: {
     intervalMinutes: nextSchedule.intervalMinutes,
     reviewCount: increment(1),
     lastReviewedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+
+export async function updateDeckListing(params: {
+  deckId: string;
+  ownerId: string;
+  priceCoins: number;
+  isPaid: boolean;
+  saleStatus: DeckSaleStatus;
+}) {
+  if (!db) {
+    throw new Error('Firestore is not configured yet.');
+  }
+
+  const deckRef = doc(db, 'decks', params.deckId);
+  const deckSnap = await getDoc(deckRef);
+
+  if (!deckSnap.exists()) {
+    throw new Error('Deck was not found.');
+  }
+
+  const deckData = deckSnap.data() as FirestoreRecord;
+
+  if (readBoolean(deckData.isDeleted)) {
+    throw new Error('This deck was removed and can no longer be listed.');
+  }
+
+  if (readString(deckData.ownerId) !== params.ownerId) {
+    throw new Error('You can only update your own deck listing.');
+  }
+
+  const nextVisibility: DeckVisibility = params.saleStatus == 'listed' ? 'public' : 'private';
+
+  await updateDoc(deckRef, {
+    visibility: nextVisibility,
+    saleStatus: params.saleStatus,
+    isPaid: params.isPaid,
+    priceCoins: params.isPaid ? Math.max(0, Math.round(params.priceCoins)) : 0,
+    publishedAt: params.saleStatus == 'listed' ? serverTimestamp() : null,
     updatedAt: serverTimestamp(),
   });
 }

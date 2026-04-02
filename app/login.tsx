@@ -36,7 +36,7 @@ function getFirebaseMessage(error: unknown) {
 }
 
 export default function LoginScreen() {
-  const { signIn, user, authReady, isConfigured } = useAuth();
+  const { signIn, user, profile, authReady, isConfigured } = useAuth();
   const { googleError, googleLoading, googleReady, signInWithGoogle } = useGoogleSignIn();
   const { facebookError, facebookLoading, facebookReady, signInWithFacebook } = useFacebookSignIn();
   const [email, setEmail] = useState('');
@@ -46,9 +46,9 @@ export default function LoginScreen() {
 
   useEffect(() => {
     if (authReady && user) {
-      router.replace('/(tabs)');
+      router.replace(profile?.role === 'admin' ? '/admin' : '/(tabs)');
     }
-  }, [authReady, user]);
+  }, [authReady, profile?.role, user]);
 
   const handleSignIn = async () => {
     if (!email.trim() || !password) {
@@ -61,7 +61,6 @@ export default function LoginScreen() {
 
     try {
       await signIn(email, password);
-      router.replace('/(tabs)');
     } catch (error) {
       setErrorMessage(getFirebaseMessage(error));
     } finally {

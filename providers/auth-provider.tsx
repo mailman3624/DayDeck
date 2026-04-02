@@ -17,8 +17,10 @@ import {
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 
 import { auth, db, isFirebaseConfigured } from '@/lib/firebase';
+import { getFirebaseErrorMessage } from '@/lib/firebase-errors';
 import { resetGoogleSignInSession } from '@/hooks/use-google-sign-in';
 import { AppUserProfile, buildDefaultUserProfile } from '@/lib/user-profile';
+import { ensureWallet } from '@/lib/wallet';
 
 type RegisterParams = {
   email: string;
@@ -48,33 +50,54 @@ export function AuthProvider({ children }: PropsWithChildren) {
       return;
     }
 
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      const syncProfile = async () => {
+        setUser(nextUser);
 
-      if (!nextUser || !db) {
-        setProfile(null);
-        setAuthReady(true);
-        return;
-      }
+        if (!nextUser || !db) {
+          setProfile(null);
+          setAuthReady(true);
+          return;
+        }
 
-      const profileRef = doc(db, 'users', nextUser.uid);
-      const profileSnapshot = await getDoc(profileRef);
+        try {
+          const profileRef = doc(db, 'users', nextUser.uid);
+          const profileSnapshot = await getDoc(profileRef);
 
-      if (profileSnapshot.exists()) {
-        setProfile(profileSnapshot.data() as AppUserProfile);
-        setAuthReady(true);
-        return;
-      }
+          if (profileSnapshot.exists()) {
+            const nextProfile = profileSnapshot.data() as AppUserProfile & { isDeleted?: boolean; deletedAt?: string | null };
 
-      const fallbackProfile = buildDefaultUserProfile({
-        uid: nextUser.uid,
-        email: nextUser.email,
-        displayName: nextUser.displayName,
-      });
+            if (nextProfile?.isDeleted) {
+              await firebaseSignOut(auth!);
+              await resetGoogleSignInSession();
+              setUser(null);
+              setProfile(null);
+              return;
+            }
 
-      await setDoc(profileRef, fallbackProfile);
-      setProfile(fallbackProfile);
-      setAuthReady(true);
+            await ensureWallet(nextUser.uid);
+            setProfile(nextProfile as AppUserProfile);
+            return;
+          }
+
+          const fallbackProfile = buildDefaultUserProfile({
+            uid: nextUser.uid,
+            email: nextUser.email,
+            displayName: nextUser.displayName,
+          });
+
+          await setDoc(profileRef, fallbackProfile);
+          await ensureWallet(nextUser.uid);
+          setProfile(fallbackProfile);
+        } catch (error) {
+          console.warn('Failed to sync Firebase profile:', getFirebaseErrorMessage(error));
+          setProfile(null);
+        } finally {
+          setAuthReady(true);
+        }
+      };
+
+      void syncProfile();
     });
 
     return unsubscribe;
@@ -114,6 +137,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
           });
 
           await setDoc(doc(db, 'users', credential.user.uid), nextProfile);
+          await ensureWallet(credential.user.uid);
           setProfile(nextProfile);
         }
       },

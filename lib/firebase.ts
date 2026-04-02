@@ -8,6 +8,8 @@ import {
   signInWithCredential,
 } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
+import { getFunctions } from 'firebase/functions';
+import { getStorage } from 'firebase/storage';
 
 const firebaseConfig = {
   apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY || 'AIzaSyDDp0phA_OkOdo1I7h8gMphIO2MwWm0Lg8',
@@ -56,8 +58,10 @@ const auth = app
   : null;
 
 const db = app ? getFirestore(app) : null;
+const functions = app ? getFunctions(app, 'us-central1') : null;
+const storage = app ? getStorage(app) : null;
 
-export { auth, db, hasConfig as isFirebaseConfigured };
+export { auth, db, functions, storage, hasConfig as isFirebaseConfigured };
 export const googleWebClientId =
   process.env.EXPO_PUBLIC_FIREBASE_WEB_CLIENT_ID ||
   '480557283034-o87csp4v7nleseajtravnfg27altsf3k.apps.googleusercontent.com';
@@ -65,6 +69,9 @@ export const googleAndroidClientId = process.env.EXPO_PUBLIC_FIREBASE_ANDROID_CL
 export const facebookAppId = process.env.EXPO_PUBLIC_FACEBOOK_APP_ID || '';
 export const facebookClientToken = process.env.EXPO_PUBLIC_FACEBOOK_CLIENT_TOKEN || '';
 export const facebookDisplayName = process.env.EXPO_PUBLIC_FACEBOOK_DISPLAY_NAME || 'DayDeck';
+export const promptPayRecipientId = process.env.EXPO_PUBLIC_PROMPTPAY_ID || '0650570453';
+export const platformOwnerUid = process.env.EXPO_PUBLIC_PLATFORM_OWNER_UID || 'EfXLHrGh1ogwfc5Dn8ijgJVIDZB3';
+export const platformFeePercent = Number(process.env.EXPO_PUBLIC_PLATFORM_FEE_PERCENT || '10');
 
 export async function signInWithGoogleIdToken(idToken: string) {
   if (!auth) {

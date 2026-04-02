@@ -1,0 +1,122 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function deckDoc(deckId) {
+      return get(/databases/$(database)/documents/decks/$(deckId));
+    }
+
+    function ownsDeck(deckId) {
+      return signedIn() && deckDoc(deckId).data.ownerId == request.auth.uid;
+    }
+
+    function topUpSessionDoc(sessionId) {
+      return get(/databases/$(database)/documents/top_up_sessions/$(sessionId));
+    }
+
+    function ownsTopUpSession(sessionId) {
+      return signedIn() && topUpSessionDoc(sessionId).data.userId == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow create: if isSelf(userId);
+      allow read: if isSelf(userId);
+      allow update: if isSelf(userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.sellerStatus == resource.data.sellerStatus;
+      allow delete: if false;
+    }
+
+    match /seller_applications/{applicationId} {
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.reviewedBy == ''
+        && request.resource.data.rejectionReason == ''
+        && request.resource.data.reviewedAt == null;
+      allow read: if signedIn()
+        && resource.data.userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /wallets/{userId} {
+      allow create: if isSelf(userId)
+        && request.resource.data.userId == request.auth.uid;
+      allow read: if isSelf(userId);
+      allow update: if isSelf(userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.userId == request.auth.uid;
+      allow delete: if false;
+    }
+
+    match /wallet_transactions/{transactionId} {
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid;
+      allow read: if signedIn()
+        && resource.data.userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+
+
+    match /deck_purchases/{purchaseId} {
+      allow read: if signedIn() && resource.data.buyerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    match /withdrawal_requests/{requestId} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+    match /top_up_sessions/{sessionId} {
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid;
+      allow read: if signedIn()
+        && resource.data.userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /slip_submissions/{submissionId} {
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && ownsTopUpSession(request.resource.data.sessionId)
+        && topUpSessionDoc(request.resource.data.sessionId).data.transactionId == request.resource.data.transactionId;
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /decks/{deckId} {
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid;
+
+      allow read: if signedIn()
+        && (
+          resource.data.ownerId == request.auth.uid
+          || (
+            resource.data.visibility == 'public'
+            && resource.data.saleStatus == 'listed'
+          )
+        );
+      allow update, delete: if signedIn()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /decks/{deckId}/notes/{noteId} {
+      allow create: if ownsDeck(deckId)
+        && request.resource.data.ownerId == request.auth.uid;
+
+      allow read, update, delete: if ownsDeck(deckId);
+    }
+  }
+}
+
+

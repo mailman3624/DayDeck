@@ -1,5 +1,8 @@
 import type { ExpoConfig } from 'expo/config';
 
+const staticConfig = require('./app.json') as { expo?: ExpoConfig };
+const baseConfig = (staticConfig.expo ?? {}) as Partial<ExpoConfig>;
+
 const facebookAppId = process.env.EXPO_PUBLIC_FACEBOOK_APP_ID;
 const facebookClientToken = process.env.EXPO_PUBLIC_FACEBOOK_CLIENT_TOKEN;
 const facebookDisplayName = process.env.EXPO_PUBLIC_FACEBOOK_DISPLAY_NAME || 'DayDeck';
@@ -17,46 +20,12 @@ const facebookPlugin: [string, Record<string, string>] | null =
     : null;
 
 const config: ExpoConfig = {
-  name: 'DayDeck',
-  slug: 'DayDeck',
-  version: '1.0.0',
-  orientation: 'portrait',
-  icon: './assets/images/icon.png',
-  scheme: 'daydeck',
-  userInterfaceStyle: 'automatic',
-  newArchEnabled: true,
-  ios: {
-    supportsTablet: true,
-  },
-  android: {
-    adaptiveIcon: {
-      backgroundColor: '#E6F4FE',
-      foregroundImage: './assets/images/android-icon-foreground.png',
-      backgroundImage: './assets/images/android-icon-background.png',
-      monochromeImage: './assets/images/android-icon-monochrome.png',
-    },
-    edgeToEdgeEnabled: true,
-    predictiveBackGestureEnabled: false,
-    package: 'com.anonymous.DayDeck',
-    intentFilters: [
-      {
-        action: 'VIEW',
-        autoVerify: false,
-        data: [
-          {
-            scheme: 'com.anonymous.DayDeck',
-          },
-        ],
-        category: ['BROWSABLE', 'DEFAULT'],
-      },
-    ],
-  },
-  web: {
-    output: 'static',
-    favicon: './assets/images/favicon.png',
-  },
+  name: baseConfig.name ?? 'DayDeck',
+  slug: baseConfig.slug ?? 'DayDeck',
+  ...baseConfig,
   plugins: [
-    'expo-router',
+    ...(baseConfig.plugins ?? []),
+    '@react-native-community/datetimepicker',
     [
       'expo-build-properties',
       {
@@ -83,6 +52,7 @@ const config: ExpoConfig = {
     ...(facebookPlugin ? [facebookPlugin] : []),
   ],
   experiments: {
+    ...(baseConfig.experiments ?? {}),
     typedRoutes: true,
     reactCompiler: true,
   },

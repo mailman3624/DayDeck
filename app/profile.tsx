@@ -1,10 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AnimatedPressable } from '@/components/animated-pressable';
 import { Typography } from '@/constants/typography';
+import {
+  getEffectiveSellerStatus,
+  getLatestSellerApplication,
+  SellerApplicationRecord,
+} from '@/lib/seller-applications';
 import { useAuth } from '@/providers/auth-provider';
 
 function getInitial(nameOrEmail?: string | null) {
@@ -59,13 +66,34 @@ function getSellerPanel(status?: 'none' | 'pending' | 'verified' | 'rejected' | 
 }
 
 export default function ProfileScreen() {
-  const { authReady, user, profile, signOut } = useAuth();
-  const sellerPanel = getSellerPanel(profile?.sellerStatus);
+  const { authReady, user, profile, signOut, isConfigured } = useAuth();
+  const [latestSellerApplication, setLatestSellerApplication] = useState<SellerApplicationRecord | null>(null);
+  const effectiveSellerStatus = getEffectiveSellerStatus(profile?.sellerStatus, latestSellerApplication);
+  const sellerPanel = getSellerPanel(effectiveSellerStatus);
   const displayName = profile?.displayName || user?.displayName || 'User';
   const email = profile?.email || user?.email || '-';
   const memberSince = profile?.createdAt
     ? new Date(profile.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
     : 'Recently joined';
+
+  const loadSellerApplication = useCallback(async () => {
+    if (!user || !isConfigured) {
+      setLatestSellerApplication(null);
+      return;
+    }
+
+    try {
+      setLatestSellerApplication(await getLatestSellerApplication(user.uid));
+    } catch {
+      setLatestSellerApplication(null);
+    }
+  }, [isConfigured, user]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadSellerApplication();
+    }, [loadSellerApplication])
+  );
 
   if (!authReady) {
     return (
@@ -122,7 +150,7 @@ export default function ProfileScreen() {
               <Text style={styles.heroStatLabel}>Role</Text>
             </View>
             <View style={styles.heroStatCard}>
-              <Text style={styles.heroStatValue}>{profile?.sellerStatus ?? 'none'}</Text>
+              <Text style={styles.heroStatValue}>{effectiveSellerStatus}</Text>
               <Text style={styles.heroStatLabel}>Seller</Text>
             </View>
             <View style={styles.heroStatCard}>
@@ -142,6 +170,21 @@ export default function ProfileScreen() {
 
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Quick Actions</Text>
+
+          {profile?.role === 'admin' ? (
+            <AnimatedPressable
+              style={({ pressed }) => [styles.actionCard, pressed && styles.buttonPressed]}
+              onPress={() => router.push('/admin')}>
+              <View style={[styles.actionIcon, { backgroundColor: '#FFF4E5' }]}>
+                <Ionicons name="sparkles-outline" size={18} color="#C2410C" />
+              </View>
+              <View style={styles.actionBody}>
+                <Text style={styles.actionTitle}>Admin Console</Text>
+                <Text style={styles.actionCopy}>Open review queues, user controls, and moderation tools.</Text>
+              </View>
+              <Ionicons name="arrow-forward" size={18} color="#5B7CA2" />
+            </AnimatedPressable>
+          ) : null}
 
           <AnimatedPressable
             style={({ pressed }) => [styles.actionCard, pressed && styles.buttonPressed]}
@@ -165,6 +208,27 @@ export default function ProfileScreen() {
             <View style={styles.actionBody}>
               <Text style={styles.actionTitle}>Review your decks</Text>
               <Text style={styles.actionCopy}>Check due cards, continue sessions, and manage your study flow.</Text>
+            </View>
+            <Ionicons name="arrow-forward" size={18} color="#5B7CA2" />
+          </AnimatedPressable>
+
+          <AnimatedPressable
+            style={({ pressed }) => [styles.actionCard, pressed && styles.buttonPressed]}
+            onPress={() => router.push('/seller-application')}>
+            <View style={[styles.actionIcon, { backgroundColor: '#FFF7E8' }]}>
+              <Ionicons name="shield-checkmark-outline" size={18} color="#D97706" />
+            </View>
+            <View style={styles.actionBody}>
+              <Text style={styles.actionTitle}>Seller application</Text>
+              <Text style={styles.actionCopy}>
+                {effectiveSellerStatus === 'verified'
+                  ? 'Your seller profile is active. Review the application details if needed.'
+                  : effectiveSellerStatus === 'pending'
+                    ? 'Your latest seller application is under review.'
+                    : effectiveSellerStatus === 'rejected'
+                      ? 'Your application needs updates before resubmission.'
+                      : 'Apply for seller access when you want to publish paid decks.'}
+              </Text>
             </View>
             <Ionicons name="arrow-forward" size={18} color="#5B7CA2" />
           </AnimatedPressable>

@@ -1,0 +1,51 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+
+    match /slips/{userId}/{sessionId}/{fileName} {
+      allow read: if isSelf(userId);
+      allow write: if isSelf(userId)
+        && request.resource != null
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    match /seller_applications/{userId}/{fileName} {
+      allow read: if isSelf(userId);
+      allow write: if isSelf(userId)
+        && (
+          request.resource == null
+          || (
+            request.resource.size < 10 * 1024 * 1024
+            && (
+              request.resource.contentType.matches('image/.*')
+              || request.resource.contentType == 'application/pdf'
+            )
+          )
+        );
+    }
+
+    match /withdrawal_receipts/{adminUid}/{requestId}/{fileName} {
+      allow read, write: if signedIn()
+        && request.auth.uid == adminUid
+        && (
+          request.resource == null
+          || (
+            request.resource.size < 10 * 1024 * 1024
+            && (
+              request.resource.contentType.matches('image/.*')
+              || request.resource.contentType == 'application/pdf'
+            )
+          )
+        );
+    }
+  }
+}

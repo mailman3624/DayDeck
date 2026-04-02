@@ -8,13 +8,13 @@ import { Typography } from '@/constants/typography';
 import { useAuth } from '@/providers/auth-provider';
 
 export default function SplashScreen() {
-  const { authReady, user } = useAuth();
+  const { authReady, user, profile } = useAuth();
 
   useEffect(() => {
     if (authReady && user) {
-      router.replace('/(tabs)');
+      router.replace(profile?.role === 'admin' ? '/admin' : '/(tabs)');
     }
-  }, [authReady, user]);
+  }, [authReady, profile?.role, user]);
 
   return (
     <View style={styles.screen}>

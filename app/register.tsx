@@ -30,7 +30,7 @@ function getFirebaseMessage(error: unknown) {
 }
 
 export default function RegisterScreen() {
-  const { register, user, authReady, isConfigured } = useAuth();
+  const { register, user, profile, authReady, isConfigured } = useAuth();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -40,9 +40,9 @@ export default function RegisterScreen() {
 
   useEffect(() => {
     if (authReady && user) {
-      router.replace('/(tabs)');
+      router.replace(profile?.role === 'admin' ? '/admin' : '/(tabs)');
     }
-  }, [authReady, user]);
+  }, [authReady, profile?.role, user]);
 
   const handleRegister = async () => {
     if (!fullName.trim() || !email.trim() || !password || !confirmPassword) {
@@ -60,7 +60,6 @@ export default function RegisterScreen() {
 
     try {
       await register({ fullName, email, password });
-      router.replace('/(tabs)');
     } catch (error) {
       setErrorMessage(getFirebaseMessage(error));
     } finally {

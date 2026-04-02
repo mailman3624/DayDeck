@@ -10,7 +10,7 @@ const INACTIVE_COLOR = '#A0A4AB';
 const CREATE_BUTTON_COLOR = '#5AA9FF';
 
 export default function TabsLayout() {
-  const { authReady, user } = useAuth();
+  const { authReady, user, profile } = useAuth();
 
   if (!authReady) {
     return (
@@ -24,8 +24,12 @@ export default function TabsLayout() {
     return <Redirect href="/login" />;
   }
 
+  if (profile?.role === 'admin') {
+    return <Redirect href="/admin" />;
+  }
+
   return (
-      <Tabs
+    <Tabs
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: ACTIVE_COLOR,
@@ -66,20 +70,20 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="wallet"
+        options={{
+          title: 'Wallet',
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="wallet-outline" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="dashboard"
         options={{
           title: 'Dashboard',
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="grid-outline" size={size} color={color} />
-          ),
-        }}
-      />
-      <Tabs.Screen
-        name="menu"
-        options={{
-          title: 'Menu',
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="menu-outline" size={size} color={color} />
           ),
         }}
       />

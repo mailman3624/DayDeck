@@ -49,7 +49,7 @@ function getDeckAccent(index: number) {
 }
 
 export default function MyDeckScreen() {
-  const { user, isConfigured } = useAuth();
+  const { user, isConfigured, profile } = useAuth();
   const [decks, setDecks] = useState<DeckRecord[]>([]);
   const [dueByDeck, setDueByDeck] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -104,6 +104,7 @@ export default function MyDeckScreen() {
   const totalCards = decks.reduce((sum, deck) => sum + deck.cardCount, 0);
   const totalDue = decks.reduce((sum, deck) => sum + (dueByDeck[deck.id] ?? 0), 0);
   const continueDeck = decks.find((deck) => (dueByDeck[deck.id] ?? 0) > 0) ?? null;
+  const canSell = profile?.sellerStatus === 'verified' && ['seller', 'admin'].includes(profile?.role || '');
 
   const openStudy = (deck: DeckRecord) => {
     if ((dueByDeck[deck.id] ?? 0) <= 0) {
@@ -126,6 +127,15 @@ export default function MyDeckScreen() {
       params: {
         deckId: deck.id,
       },
+    });
+  };
+
+  const openSellDeck = (deck: DeckRecord) => {
+    router.push({
+      pathname: '/sell-deck' as never,
+      params: {
+        deckId: deck.id,
+      } as never,
     });
   };
 
@@ -300,8 +310,15 @@ export default function MyDeckScreen() {
               <View style={styles.deckBody}>
                 <View style={styles.deckTopRow}>
                   <Text style={styles.deckTitle}>{deck.title || 'Untitled Deck'}</Text>
-                  <View style={styles.visibilityBadge}>
-                    <Text style={styles.visibilityText}>{deck.visibility}</Text>
+                  <View style={styles.badgeRow}>
+                    <View style={styles.visibilityBadge}>
+                      <Text style={styles.visibilityText}>{deck.visibility}</Text>
+                    </View>
+                    {deck.saleStatus === 'listed' ? (
+                      <View style={styles.saleBadge}>
+                        <Text style={styles.saleBadgeText}>{deck.isPaid ? `${deck.priceCoins} coins` : 'Free'}</Text>
+                      </View>
+                    ) : null}
                   </View>
                 </View>
 
@@ -334,6 +351,14 @@ export default function MyDeckScreen() {
                         <Text style={styles.caughtUpText}>All caught up</Text>
                       </View>
                     )}
+                    {canSell ? (
+                      <AnimatedPressable
+                        style={({ pressed }) => [styles.sellButton, pressed && styles.buttonPressed]}
+                        onPress={() => openSellDeck(deck)}>
+                        <Ionicons name="pricetag-outline" size={14} color="#047857" />
+                        <Text style={styles.sellButtonText}>{deck.saleStatus === 'listed' ? 'Manage Listing' : 'Sell'}</Text>
+                      </AnimatedPressable>
+                    ) : null}
                     <AnimatedPressable
                       style={({ pressed }) => [styles.editButton, pressed && styles.buttonPressed]}
                       onPress={() => openDeckEditor(deck)}>
@@ -634,11 +659,27 @@ const styles = StyleSheet.create({
     fontFamily: Typography.roundedBold,
     color: '#17385E',
   },
+  badgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   visibilityBadge: {
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 6,
     backgroundColor: '#EEF6FF',
+  },
+  saleBadge: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    backgroundColor: '#ECFDF3',
+  },
+  saleBadgeText: {
+    fontSize: 11,
+    fontFamily: Typography.roundedBold,
+    color: '#047857',
   },
   visibilityText: {
     fontSize: 11,
@@ -707,6 +748,21 @@ const styles = StyleSheet.create({
     backgroundColor: '#ECFDF3',
   },
   caughtUpText: {
+    fontSize: 12,
+    fontFamily: Typography.roundedBold,
+    color: '#047857',
+  },
+  sellButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: '#ECFDF3',
+  },
+  sellButtonText: {
     fontSize: 12,
     fontFamily: Typography.roundedBold,
     color: '#047857',

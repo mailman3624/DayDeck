@@ -8,6 +8,11 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-nat
 import { AnimatedPressable } from '@/components/animated-pressable';
 import { Typography } from '@/constants/typography';
 import { getUserDeckDueCounts, getUserDecks } from '@/lib/decks';
+import {
+  getEffectiveSellerStatus,
+  getLatestSellerApplication,
+  SellerApplicationRecord,
+} from '@/lib/seller-applications';
 import { SellerStatus } from '@/lib/user-profile';
 import { useAuth } from '@/providers/auth-provider';
 
@@ -117,8 +122,10 @@ export default function CreateScreen() {
   const [dueByDeck, setDueByDeck] = useState<Record<string, number>>({});
   const [loadingDrafts, setLoadingDrafts] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
-  const sellerPanel = getSellerPanel(profile?.sellerStatus);
-  const canSell = profile?.sellerStatus === 'verified';
+  const [latestSellerApplication, setLatestSellerApplication] = useState<SellerApplicationRecord | null>(null);
+  const effectiveSellerStatus = getEffectiveSellerStatus(profile?.sellerStatus, latestSellerApplication);
+  const sellerPanel = getSellerPanel(effectiveSellerStatus);
+  const canSell = effectiveSellerStatus === 'verified';
 
   const loadDraftDecks = useCallback(async () => {
     if (!user || !isConfigured) {
@@ -152,6 +159,59 @@ export default function CreateScreen() {
       void loadDraftDecks();
     }, [loadDraftDecks])
   );
+
+  const loadSellerApplication = useCallback(async () => {
+    if (!user || !isConfigured) {
+      setLatestSellerApplication(null);
+      return;
+    }
+
+    try {
+      setLatestSellerApplication(await getLatestSellerApplication(user.uid));
+    } catch {
+      setLatestSellerApplication(null);
+    }
+  }, [isConfigured, user]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadSellerApplication();
+    }, [loadSellerApplication])
+  );
+
+  const openSellerPrimaryAction = () => {
+    switch (effectiveSellerStatus) {
+      case 'verified':
+        router.push('/(tabs)/mydeck');
+        return;
+      case 'suspended':
+        router.push('/profile');
+        return;
+      case 'pending':
+      case 'rejected':
+      case 'none':
+      default:
+        router.push('/seller-application');
+    }
+  };
+
+  const openSellerSecondaryAction = () => {
+    switch (effectiveSellerStatus) {
+      case 'verified':
+        router.push('/(tabs)/mydeck');
+        return;
+      case 'suspended':
+        router.push('/(tabs)/create');
+        return;
+      case 'pending':
+        router.push('/create-deck');
+        return;
+      case 'rejected':
+      case 'none':
+      default:
+        router.push('/seller-application');
+    }
+  };
 
   const totalCardsInProgress = draftDecks.reduce((sum, deck) => sum + deck.cardCount, 0);
   const listedDeckCount = canSell ? draftDecks.filter((deck) => deck.visibility === 'public').length : 0;
@@ -276,13 +336,15 @@ export default function CreateScreen() {
                 styles.sellerPrimaryButton,
                 { backgroundColor: sellerPanel.accent },
                 pressed && styles.buttonPressed,
-              ]}>
+              ]}
+              onPress={openSellerPrimaryAction}>
               <Text style={styles.sellerPrimaryText}>{sellerPanel.primaryLabel}</Text>
             </AnimatedPressable>
 
             <AnimatedPressable
               wrapperStyle={styles.sellerActionWrap}
-              style={({ pressed }) => [styles.sellerSecondaryButton, pressed && styles.buttonPressed]}>
+              style={({ pressed }) => [styles.sellerSecondaryButton, pressed && styles.buttonPressed]}
+              onPress={openSellerSecondaryAction}>
               <Text style={[styles.sellerSecondaryText, { color: sellerPanel.accent }]}>
                 {sellerPanel.secondaryLabel}
               </Text>

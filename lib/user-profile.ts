@@ -29,3 +29,7 @@ export function buildDefaultUserProfile(params: {
     updatedAt: now,
   };
 }
+
+export function hasAdminAccess(role?: string | null) {
+  return String(role || '') === 'admin';
+}
