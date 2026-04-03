@@ -34,6 +34,20 @@ service cloud.firestore {
         && request.resource.data.role == resource.data.role
         && request.resource.data.sellerStatus == resource.data.sellerStatus;
       allow delete: if false;
+
+      match /notifications/{notificationId} {
+        allow read: if isSelf(userId);
+        allow create, delete: if false;
+        allow update: if isSelf(userId)
+          && request.resource.data.isRead is bool
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.title == resource.data.title
+          && request.resource.data.body == resource.data.body
+          && request.resource.data.type == resource.data.type
+          && request.resource.data.targetId == resource.data.targetId
+          && request.resource.data.targetType == resource.data.targetType
+          && request.resource.data.action == resource.data.action;
+      }
     }
 
     match /seller_applications/{applicationId} {
@@ -106,8 +120,15 @@ service cloud.firestore {
             && resource.data.saleStatus == 'listed'
           )
         );
-      allow update, delete: if signedIn()
-        && resource.data.ownerId == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.ownerId == request.auth.uid
+        && !(
+          request.resource.data.visibility == 'public'
+          && request.resource.data.saleStatus == 'listed'
+          && resource.data.sourceDeckId is string
+          && resource.data.sourceDeckId != ''
+        );
+      allow delete: if false;
     }
 
     match /decks/{deckId}/notes/{noteId} {

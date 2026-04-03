@@ -26,14 +26,6 @@ const quickActions = [
     tint: '#E0F2FE',
     onPress: () => router.push('/create-deck'),
   },
-  {
-    id: 'import',
-    title: 'Import Notes',
-    copy: 'Bring in existing notes, terms, or CSV content.',
-    icon: 'download-outline' as const,
-    accent: '#059669',
-    tint: '#DCFCE7',
-  },
 ];
 
 function formatUpdatedAt(value?: Date | null) {

@@ -103,7 +103,7 @@ export default function TopUpScreen() {
         <View style={styles.heroBlock}>
           <Text style={styles.heroTitle}>Choose how much you want to add</Text>
           <Text style={styles.heroSubtitle}>
-            Pick a fast coin pack or enter a custom amount before checkout with PromptPay or mobile banking.
+            Pick a fast coin pack or enter a custom amount before checkout with PromptPay.
           </Text>
         </View>
 
@@ -180,7 +180,7 @@ export default function TopUpScreen() {
             4. If you need help during checkout, contact support from your profile or help center.
           </Text>
           <Text style={styles.ruleItem}>
-            5. Supported payment methods for this release are PromptPay and mobile banking only.
+            5. PromptPay is the active payment method in this release.
           </Text>
         </View>
 

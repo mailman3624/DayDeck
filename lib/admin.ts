@@ -27,6 +27,87 @@ export type AdminDashboardData = {
   latestSellerApplications: AdminSellerApplicationSummary[];
 };
 
+export type AdminMetricsTopEvent = {
+  eventName: string;
+  count: number;
+};
+
+export type AdminMetricsPlatformEntry = {
+  platform: string;
+  count: number;
+  purchaseCoins: number;
+  topUpCoins: number;
+};
+
+export type AdminMetricsActorRoleEntry = {
+  actorRole: string;
+  count: number;
+};
+
+export type AdminMetricsEventGroups = {
+  auth: number;
+  commerce: number;
+  moderation: number;
+  other: number;
+};
+
+export type AdminMetricsEvent = {
+  id: string;
+  eventName: string;
+  userId: string;
+  actorRole: string;
+  platform: string;
+  payload: Record<string, unknown>;
+  createdAt: string | null;
+};
+
+export type AdminMetricsSeriesPoint = {
+  day: string;
+  purchases: number;
+  topUps: number;
+  registrations: number;
+  purchaseCoins: number;
+  topUpCoins: number;
+};
+
+export type AdminMetricsData = {
+  periodDays: number;
+  totals: {
+    signIns: number;
+    registrations: number;
+    deckDrafts: number;
+    deckListings: number;
+    purchases: number;
+    topUps: number;
+    withdrawals: number;
+  };
+  previousTotals: {
+    signIns: number;
+    registrations: number;
+    deckDrafts: number;
+    deckListings: number;
+    purchases: number;
+    topUps: number;
+    withdrawals: number;
+  };
+  revenue: {
+    purchaseCoins: number;
+    topUpCoins: number;
+    withdrawalCoins: number;
+  };
+  previousRevenue: {
+    purchaseCoins: number;
+    topUpCoins: number;
+    withdrawalCoins: number;
+  };
+  topEvents: AdminMetricsTopEvent[];
+  platformBreakdown: AdminMetricsPlatformEntry[];
+  actorRoleBreakdown: AdminMetricsActorRoleEntry[];
+  eventGroups: AdminMetricsEventGroups;
+  dailySeries: AdminMetricsSeriesPoint[];
+  events: AdminMetricsEvent[];
+};
+
 export type AdminSellerApplicationDetail = {
   id: string;
   userId: string;
@@ -362,6 +443,13 @@ export async function getAdminDashboard() {
   return callAdminFunction<Record<string, never>, AdminDashboardData>('getAdminDashboard', {});
 }
 
+export async function getAdminMetrics(params?: { periodDays?: number; eventsLimit?: number }) {
+  return callAdminFunction<{ periodDays: number; eventsLimit: number }, AdminMetricsData>('getAdminMetrics', {
+    periodDays: params?.periodDays ?? 7,
+    eventsLimit: params?.eventsLimit ?? 120,
+  });
+}
+
 export async function getAdminSlipSubmissions() {
   const data = await callAdminFunction<Record<string, never>, { submissions: AdminSlipSubmissionDetail[] }>(
     'getAdminSlipSubmissions',
@@ -471,15 +559,28 @@ export async function updateAdminDeck(params: {
   >('updateAdminDeck', params);
 }
 
-export async function deleteAdminUser(params: { userId: string; reason?: string }) {
-  return callAdminFunction<{ userId: string; reason?: string }, { status: 'deleted' }>('deleteAdminUser', params);
+export async function deleteAdminUser(params: { userId: string; reason: string }) {
+  return callAdminFunction<{ userId: string; reason: string }, { status: 'deleted' }>('deleteAdminUser', params);
 }
 
-export async function deleteAdminDeck(params: { deckId: string; reason?: string }) {
-  return callAdminFunction<{ deckId: string; reason?: string }, { status: 'deleted' }>('deleteAdminDeck', params);
+export async function restoreAdminUser(params: { userId: string; reason: string }) {
+  return callAdminFunction<{ userId: string; reason: string }, { status: 'restored' }>('restoreAdminUser', params);
 }
 
-export async function getAdminAuditLogs(limit = 60) {
-  const data = await callAdminFunction<{ limit: number }, { logs: AdminAuditLogEntry[] }>('getAdminAuditLogs', { limit });
+export async function deleteAdminDeck(params: { deckId: string; reason: string }) {
+  return callAdminFunction<{ deckId: string; reason: string }, { status: 'deleted' }>('deleteAdminDeck', params);
+}
+
+export async function restoreAdminDeck(params: { deckId: string; reason: string }) {
+  return callAdminFunction<{ deckId: string; reason: string }, { status: 'restored' }>('restoreAdminDeck', params);
+}
+
+export async function getAdminAuditLogs(params?: { limit?: number; query?: string; filter?: 'all' | 'recovery' | 'reviews' | 'updates' }) {
+  const payload = {
+    limit: params?.limit ?? 60,
+    query: params?.query ?? '',
+    filter: params?.filter ?? 'all',
+  };
+  const data = await callAdminFunction<{ limit: number; query?: string; filter?: string }, { logs: AdminAuditLogEntry[] }>('getAdminAuditLogs', payload);
   return data.logs;
 }

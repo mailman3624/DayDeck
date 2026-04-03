@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useFocusEffect } from '@react-navigation/native';
@@ -141,15 +142,15 @@ export default function MyDeckScreen() {
 
   const confirmDeleteDeck = (deck: DeckRecord) => {
     Alert.alert(
-      'Delete deck?',
-      `This will permanently remove "${deck.title || 'Untitled Deck'}" and all notes inside it.`,
+      'Remove deck?',
+      `This will hide "${deck.title || 'Untitled Deck'}" from your library and marketplace instead of deleting the data permanently.`,
       [
         {
           text: 'Cancel',
           style: 'cancel',
         },
         {
-          text: 'Delete',
+          text: 'Remove',
           style: 'destructive',
           onPress: () => {
             void handleDeleteDeck(deck);
@@ -167,10 +168,10 @@ export default function MyDeckScreen() {
     setDeletingDeckId(deck.id);
 
     try {
-      await deleteDeck(deck.id);
+      await deleteDeck({ deckId: deck.id, ownerId: user?.uid || '' });
       await loadDecks();
     } catch (error) {
-      Alert.alert('Could not delete deck', error instanceof Error ? error.message : 'Please try again.');
+      Alert.alert('Could not remove deck', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setDeletingDeckId('');
     }
@@ -245,7 +246,7 @@ export default function MyDeckScreen() {
             </View>
 
             <Text style={styles.focusCopy}>
-              {continueDeck.description || 'Resume the latest deck and clear today’s review queue.'}
+              {continueDeck.description || 'Resume the latest deck and clear todayโ€s review queue.'}
             </Text>
 
             <View style={styles.focusActions}>
@@ -307,6 +308,7 @@ export default function MyDeckScreen() {
               style={({ pressed }) => [styles.deckCard, pressed && styles.buttonPressed]}
               onPress={() => openDeckEditor(deck)}>
               <View style={[styles.deckAccent, { backgroundColor: getDeckAccent(index) }]} />
+              {deck.coverImageUrl ? <Image source={{ uri: deck.coverImageUrl }} style={styles.deckCover} contentFit="cover" /> : null}
               <View style={styles.deckBody}>
                 <View style={styles.deckTopRow}>
                   <Text style={styles.deckTitle}>{deck.title || 'Untitled Deck'}</Text>
@@ -338,7 +340,7 @@ export default function MyDeckScreen() {
 
                 <View style={styles.footerRow}>
                   <Text style={styles.updatedText}>Updated {formatUpdatedAt(deck.updatedAt)}</Text>
-                  <View style={styles.deckActions}>
+                  <View style={styles.deckMainActions}>
                     {dueCount > 0 ? (
                       <AnimatedPressable
                         style={({ pressed }) => [styles.studyButton, pressed && styles.buttonPressed]}
@@ -351,7 +353,7 @@ export default function MyDeckScreen() {
                         <Text style={styles.caughtUpText}>All caught up</Text>
                       </View>
                     )}
-                    {canSell ? (
+                    {canSell && !deck.sourceDeckId ? (
                       <AnimatedPressable
                         style={({ pressed }) => [styles.sellButton, pressed && styles.buttonPressed]}
                         onPress={() => openSellDeck(deck)}>
@@ -359,6 +361,8 @@ export default function MyDeckScreen() {
                         <Text style={styles.sellButtonText}>{deck.saleStatus === 'listed' ? 'Manage Listing' : 'Sell'}</Text>
                       </AnimatedPressable>
                     ) : null}
+                  </View>
+                  <View style={styles.deckUtilityActions}>
                     <AnimatedPressable
                       style={({ pressed }) => [styles.editButton, pressed && styles.buttonPressed]}
                       onPress={() => openDeckEditor(deck)}>
@@ -643,6 +647,13 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     borderRadius: 999,
   },
+  deckCover: {
+    width: 72,
+    height: 72,
+    borderRadius: 18,
+    alignSelf: 'center',
+    backgroundColor: '#EAF5FF',
+  },
   deckBody: {
     flex: 1,
   },
@@ -712,9 +723,8 @@ const styles = StyleSheet.create({
     color: '#A1B6CE',
   },
   footerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 10,
     marginTop: 14,
   },
   updatedText: {
@@ -722,7 +732,14 @@ const styles = StyleSheet.create({
     fontFamily: Typography.rounded,
     color: '#7B92AE',
   },
-  deckActions: {
+  deckMainActions: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  deckUtilityActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -790,3 +807,5 @@ const styles = StyleSheet.create({
     opacity: 0.9,
   },
 });
+
+

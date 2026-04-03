@@ -25,7 +25,7 @@ export default function TabsLayout() {
   }
 
   if (profile?.role === 'admin') {
-    return <Redirect href="/admin" />;
+    return <Redirect href="/(admin)" />;
   }
 
   return (
@@ -81,9 +81,9 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="dashboard"
         options={{
-          title: 'Dashboard',
+          title: 'Profile',
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="grid-outline" size={size} color={color} />
+            <Ionicons name="person-outline" size={size} color={color} />
           ),
         }}
       />

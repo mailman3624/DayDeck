@@ -2,6 +2,7 @@ import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-si
 import { useEffect, useState } from 'react';
 
 import { googleWebClientId, signInWithGoogleIdToken } from '@/lib/firebase';
+import { getNetworkErrorMessage } from '@/lib/firebase-errors';
 
 let isGoogleConfigured = false;
 

@@ -4,15 +4,22 @@ import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { FirebaseError } from 'firebase/app';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { AnimatedPressable } from '@/components/animated-pressable';
 import { Typography } from '@/constants/typography';
-import { useFacebookSignIn } from '@/hooks/use-facebook-sign-in';
 import { useGoogleSignIn } from '@/hooks/use-google-sign-in';
+import { getNetworkErrorMessage } from '@/lib/firebase-errors';
+import { sendUserPasswordReset } from '@/lib/user-profile';
 import { useAuth } from '@/providers/auth-provider';
 
 function getFirebaseMessage(error: unknown) {
+  const networkMessage = getNetworkErrorMessage(error);
+
+  if (networkMessage) {
+    return networkMessage;
+  }
+
   if (error instanceof FirebaseError) {
     switch (error.code) {
       case 'auth/invalid-email':
@@ -38,15 +45,15 @@ function getFirebaseMessage(error: unknown) {
 export default function LoginScreen() {
   const { signIn, user, profile, authReady, isConfigured } = useAuth();
   const { googleError, googleLoading, googleReady, signInWithGoogle } = useGoogleSignIn();
-  const { facebookError, facebookLoading, facebookReady, signInWithFacebook } = useFacebookSignIn();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [sendingReset, setSendingReset] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   useEffect(() => {
     if (authReady && user) {
-      router.replace(profile?.role === 'admin' ? '/admin' : '/(tabs)');
+      router.replace(profile?.role === 'admin' ? '/(admin)' : '/(tabs)');
     }
   }, [authReady, profile?.role, user]);
 
@@ -65,6 +72,30 @@ export default function LoginScreen() {
       setErrorMessage(getFirebaseMessage(error));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!isConfigured) {
+      setErrorMessage('Add your Firebase keys first. See `.env.example`.');
+      return;
+    }
+
+    if (!email.trim()) {
+      setErrorMessage('Enter your email first, then try password reset again.');
+      return;
+    }
+
+    setSendingReset(true);
+    setErrorMessage('');
+
+    try {
+      await sendUserPasswordReset(email);
+      Alert.alert('Password reset sent', 'Check your inbox for the reset link.');
+    } catch (error) {
+      setErrorMessage(getFirebaseMessage(error));
+    } finally {
+      setSendingReset(false);
     }
   };
 
@@ -120,7 +151,12 @@ export default function LoginScreen() {
                 />
               </View>
 
-              <Pressable style={styles.forgotWrap}>
+              <Pressable
+                style={styles.forgotWrap}
+                onPress={() => {
+                  void handleForgotPassword();
+                }}
+                disabled={sendingReset || !isConfigured}>
                 <Text style={styles.forgotText}>Forgot password?</Text>
               </Pressable>
 
@@ -130,8 +166,6 @@ export default function LoginScreen() {
 
               {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
               {googleError ? <Text style={styles.errorText}>{googleError}</Text> : null}
-              {facebookError ? <Text style={styles.errorText}>{facebookError}</Text> : null}
-
               <AnimatedPressable
                 style={({ pressed }) => [
                   styles.primaryButton,
@@ -174,30 +208,6 @@ export default function LoginScreen() {
                 )}
               </AnimatedPressable>
 
-              <AnimatedPressable
-                style={({ pressed }) => [
-                  styles.socialButton,
-                  (!facebookReady || facebookLoading) && styles.disabledButton,
-                  pressed && styles.buttonPressed,
-                ]}
-                onPress={signInWithFacebook}
-                disabled={!facebookReady || facebookLoading}>
-                <View style={[styles.socialIcon, styles.facebookIcon]}>
-                  <Image
-                    source={require('@/2021_Facebook_icon.svg.png')}
-                    style={styles.socialImage}
-                    contentFit="contain"
-                  />
-                </View>
-                <Text style={styles.socialLabel}>
-                  {facebookLoading ? 'Connecting to Facebook...' : 'Continue with Facebook'}
-                </Text>
-                {facebookLoading ? (
-                  <ActivityIndicator color="#0A4D8C" />
-                ) : (
-                  <Ionicons name="arrow-forward" size={18} color="#0A4D8C" />
-                )}
-              </AnimatedPressable>
             </View>
           </View>
         </View>
@@ -359,13 +369,6 @@ const styles = StyleSheet.create({
   },
   googleIcon: {
     backgroundColor: '#FFFFFF',
-  },
-  facebookIcon: {
-    backgroundColor: '#FFFFFF',
-  },
-  socialImage: {
-    width: 34,
-    height: 34,
   },
   googleImage: {
     width: 38,

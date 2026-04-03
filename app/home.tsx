@@ -5,5 +5,5 @@ import { useAuth } from '@/providers/auth-provider';
 export default function LegacyHomeRedirect() {
   const { profile } = useAuth();
 
-  return <Redirect href={profile?.role === 'admin' ? '/admin' : '/(tabs)'} />;
+  return <Redirect href={profile?.role === 'admin' ? '/(admin)' : '/(tabs)'} />;
 }

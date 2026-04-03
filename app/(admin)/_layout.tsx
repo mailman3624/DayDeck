@@ -83,6 +83,12 @@ export default function AdminTabsLayout() {
           href: null,
         }}
       />
+      <Tabs.Screen
+        name="metrics"
+        options={{
+          href: null,
+        }}
+      />
     </Tabs>
   );
 }

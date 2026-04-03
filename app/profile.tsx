@@ -1,9 +1,11 @@
+import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { useFocusEffect } from '@react-navigation/native';
-import { router } from 'expo-router';
+import { Href, router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { AnimatedPressable } from '@/components/animated-pressable';
 import { Typography } from '@/constants/typography';
@@ -12,11 +14,46 @@ import {
   getLatestSellerApplication,
   SellerApplicationRecord,
 } from '@/lib/seller-applications';
+import { markAllUserNotificationsRead, getUserNotifications, markUserNotificationRead, type UserNotification } from '@/lib/notifications';
+import { removeUserProfilePhoto, sendUserPasswordReset, updateUserDisplayName, updateUserProfilePhoto } from '@/lib/user-profile';
 import { useAuth } from '@/providers/auth-provider';
 
 function getInitial(nameOrEmail?: string | null) {
   const value = nameOrEmail?.trim();
   return value ? value[0]?.toUpperCase() ?? 'U' : 'U';
+}
+
+function formatNotificationTime(value: string | null) {
+  if (!value) return 'Just now';
+
+  const date = new Date(value);
+  const diffMinutes = Math.max(0, Math.round((Date.now() - date.getTime()) / 60000));
+
+  if (diffMinutes < 60) {
+    return `${diffMinutes || 1}m ago`;
+  }
+
+  if (diffMinutes < 1440) {
+    return `${Math.round(diffMinutes / 60)}h ago`;
+  }
+
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function resolveNotificationHref(notification: UserNotification): Href | null {
+  if (notification.action === 'seller_application.reviewed') {
+    return '/seller-application';
+  }
+
+  if (notification.action === 'slip_submission.reviewed' || notification.action === 'withdrawal.reviewed') {
+    return '/(tabs)/wallet';
+  }
+
+  if (notification.targetType === 'deck') {
+    return '/(tabs)/mydeck';
+  }
+
+  return null;
 }
 
 function getSellerPanel(status?: 'none' | 'pending' | 'verified' | 'rejected' | 'suspended') {
@@ -66,12 +103,20 @@ function getSellerPanel(status?: 'none' | 'pending' | 'verified' | 'rejected' | 
 }
 
 export default function ProfileScreen() {
-  const { authReady, user, profile, signOut, isConfigured } = useAuth();
+  const { authReady, user, profile, signOut, isConfigured, refreshProfile } = useAuth();
   const [latestSellerApplication, setLatestSellerApplication] = useState<SellerApplicationRecord | null>(null);
+  const [updatingPhoto, setUpdatingPhoto] = useState(false);
+  const [displayNameDraft, setDisplayNameDraft] = useState('');
+  const [savingDisplayName, setSavingDisplayName] = useState(false);
+  const [sendingPasswordReset, setSendingPasswordReset] = useState(false);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [markingNotificationsRead, setMarkingNotificationsRead] = useState(false);
   const effectiveSellerStatus = getEffectiveSellerStatus(profile?.sellerStatus, latestSellerApplication);
   const sellerPanel = getSellerPanel(effectiveSellerStatus);
   const displayName = profile?.displayName || user?.displayName || 'User';
   const email = profile?.email || user?.email || '-';
+  const photoURL = profile?.photoURL || user?.photoURL || '';
+  const canResetPassword = Boolean(user?.providerData?.some((item) => item.providerId === 'password'));
   const memberSince = profile?.createdAt
     ? new Date(profile.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
     : 'Recently joined';
@@ -89,11 +134,156 @@ export default function ProfileScreen() {
     }
   }, [isConfigured, user]);
 
+  const loadNotifications = useCallback(async () => {
+    if (!user || !isConfigured) {
+      setNotifications([]);
+      return;
+    }
+
+    try {
+      setNotifications(await getUserNotifications(user.uid, 6));
+    } catch {
+      setNotifications([]);
+    }
+  }, [isConfigured, user]);
+
   useFocusEffect(
     useCallback(() => {
       void loadSellerApplication();
-    }, [loadSellerApplication])
+      void loadNotifications();
+      setDisplayNameDraft(displayName);
+    }, [displayName, loadNotifications, loadSellerApplication])
   );
+
+  const handleSaveDisplayName = useCallback(async () => {
+    if (!user) {
+      return;
+    }
+
+    try {
+      setSavingDisplayName(true);
+      await updateUserDisplayName({ userId: user.uid, displayName: displayNameDraft });
+      await refreshProfile();
+      Alert.alert('Saved', 'Your display name has been updated.');
+    } catch (error) {
+      Alert.alert('Unable to save name', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setSavingDisplayName(false);
+    }
+  }, [displayNameDraft, refreshProfile, user]);
+
+  const handlePasswordReset = useCallback(async () => {
+    if (!email || email === '-') {
+      return;
+    }
+
+    try {
+      setSendingPasswordReset(true);
+      await sendUserPasswordReset(email);
+      Alert.alert('Reset email sent', `A password reset link was sent to ${email}.`);
+    } catch (error) {
+      Alert.alert('Unable to send reset email', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setSendingPasswordReset(false);
+    }
+  }, [email]);
+
+  const handleMarkNotificationsRead = useCallback(async () => {
+    if (!user) {
+      return;
+    }
+
+    try {
+      setMarkingNotificationsRead(true);
+      await markAllUserNotificationsRead(user.uid);
+      await loadNotifications();
+    } catch (error) {
+      Alert.alert('Unable to update notifications', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setMarkingNotificationsRead(false);
+    }
+  }, [loadNotifications, user]);
+
+  const handleOpenNotification = useCallback(async (notification: UserNotification) => {
+    if (!user) {
+      return;
+    }
+
+    try {
+      if (!notification.isRead) {
+        await markUserNotificationRead(user.uid, notification.id);
+      }
+      await loadNotifications();
+      const href = resolveNotificationHref(notification);
+      if (href) {
+        router.push(href);
+      }
+    } catch (error) {
+      Alert.alert('Unable to open notification', error instanceof Error ? error.message : 'Please try again.');
+    }
+  }, [loadNotifications, user]);
+
+  const handlePickProfilePhoto = useCallback(async () => {
+    if (!user) {
+      return;
+    }
+
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+      if (!permission.granted) {
+        Alert.alert('Permission required', 'Allow photo library access to upload a profile photo.');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.9,
+      });
+
+      if (result.canceled || !result.assets[0]) {
+        return;
+      }
+
+      setUpdatingPhoto(true);
+      const asset = result.assets[0];
+      await updateUserProfilePhoto({
+        userId: user.uid,
+        uri: asset.uri,
+        fileName: asset.fileName || 'profile-photo.jpg',
+        contentType: asset.mimeType || 'image/jpeg',
+        fileSize: asset.fileSize,
+        width: asset.width,
+        height: asset.height,
+        previousPhotoURL: photoURL,
+      });
+      await refreshProfile();
+      await loadSellerApplication();
+    } catch (error) {
+      Alert.alert('Unable to upload photo', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setUpdatingPhoto(false);
+    }
+  }, [loadSellerApplication, photoURL, user]);
+
+  const handleRemoveProfilePhoto = useCallback(async () => {
+    if (!user || !photoURL) {
+      return;
+    }
+
+    try {
+      setUpdatingPhoto(true);
+      await removeUserProfilePhoto({ userId: user.uid, previousPhotoURL: photoURL });
+      await refreshProfile();
+      await loadSellerApplication();
+    } catch (error) {
+      Alert.alert('Unable to remove photo', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setUpdatingPhoto(false);
+    }
+  }, [loadSellerApplication, photoURL, user]);
 
   if (!authReady) {
     return (
@@ -135,8 +325,30 @@ export default function ProfileScreen() {
           </View>
 
           <View style={styles.profileRow}>
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>{getInitial(displayName || email)}</Text>
+            <View style={styles.avatarWrap}>
+              <AnimatedPressable
+                style={({ pressed }) => [styles.avatarButton, pressed && styles.buttonPressed]}
+                onPress={() => void handlePickProfilePhoto()}
+                disabled={updatingPhoto}>
+                {photoURL ? (
+                  <Image source={{ uri: photoURL }} style={styles.avatarImage} contentFit="cover" />
+                ) : (
+                  <View style={styles.avatar}>
+                    <Text style={styles.avatarText}>{getInitial(displayName || email)}</Text>
+                  </View>
+                )}
+                <View style={styles.avatarEditBadge}>
+                  {updatingPhoto ? <ActivityIndicator size="small" color="#0A4D8C" /> : <Ionicons name="camera-outline" size={14} color="#0A4D8C" />}
+                </View>
+              </AnimatedPressable>
+              {photoURL ? (
+                <AnimatedPressable
+                  style={({ pressed }) => [styles.removePhotoButton, pressed && styles.buttonPressed]}
+                  onPress={() => void handleRemoveProfilePhoto()}
+                  disabled={updatingPhoto}>
+                  <Text style={styles.removePhotoText}>Remove photo</Text>
+                </AnimatedPressable>
+              ) : null}
             </View>
             <View style={styles.profileCopy}>
               <Text style={styles.name}>{displayName}</Text>
@@ -174,7 +386,7 @@ export default function ProfileScreen() {
           {profile?.role === 'admin' ? (
             <AnimatedPressable
               style={({ pressed }) => [styles.actionCard, pressed && styles.buttonPressed]}
-              onPress={() => router.push('/admin')}>
+              onPress={() => router.push('/(admin)')}>
               <View style={[styles.actionIcon, { backgroundColor: '#FFF4E5' }]}>
                 <Ionicons name="sparkles-outline" size={18} color="#C2410C" />
               </View>
@@ -235,14 +447,80 @@ export default function ProfileScreen() {
         </View>
 
         <View style={styles.section}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Recent Updates</Text>
+            {notifications.some((item) => !item.isRead) ? (
+              <AnimatedPressable
+                style={({ pressed }) => [styles.sectionLinkButton, pressed && styles.buttonPressed, markingNotificationsRead && styles.disabled]}
+                onPress={() => void handleMarkNotificationsRead()}
+                disabled={markingNotificationsRead}>
+                <Text style={styles.sectionLinkText}>{markingNotificationsRead ? 'Marking...' : 'Mark all read'}</Text>
+              </AnimatedPressable>
+            ) : null}
+          </View>
+
+          <View style={styles.detailCard}>
+            {notifications.length ? (
+              notifications.map((notification, index) => (
+                <AnimatedPressable key={notification.id} style={({ pressed }) => [styles.notificationRow, index < notifications.length - 1 && styles.detailDividerTight, pressed && styles.buttonPressed]} onPress={() => void handleOpenNotification(notification)}>
+                  <View style={[styles.notificationDot, notification.isRead && styles.notificationDotRead]} />
+                  <View style={styles.notificationBody}>
+                    <View style={styles.notificationTopRow}>
+                      <Text style={styles.notificationTitle}>{notification.title}</Text>
+                      <Text style={styles.notificationTime}>{formatNotificationTime(notification.createdAt)}</Text>
+                    </View>
+                    <Text style={styles.notificationCopy}>{notification.body}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color="#93A7BF" />
+                </AnimatedPressable>
+              ))
+            ) : (
+              <Text style={styles.helperText}>No recent updates yet. Admin decisions and payout status changes will appear here.</Text>
+            )}
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Account Settings</Text>
+
+          <View style={styles.detailCard}>
+            <Text style={styles.detailLabel}>Display name</Text>
+            <TextInput
+              value={displayNameDraft}
+              onChangeText={setDisplayNameDraft}
+              placeholder="Enter your public name"
+              placeholderTextColor="#93A7BF"
+              style={styles.input}
+              editable={!savingDisplayName}
+            />
+            <AnimatedPressable
+              style={({ pressed }) => [styles.secondaryButton, pressed && styles.buttonPressed, (savingDisplayName || displayNameDraft.trim() === displayName.trim()) && styles.disabled]}
+              onPress={() => void handleSaveDisplayName()}
+              disabled={savingDisplayName || displayNameDraft.trim() === displayName.trim()}>
+              <Text style={styles.secondaryButtonText}>{savingDisplayName ? 'Saving...' : 'Save display name'}</Text>
+            </AnimatedPressable>
+            <View style={styles.detailDivider} />
+            <Text style={styles.detailLabel}>Password</Text>
+            <Text style={styles.helperText}>
+              {canResetPassword
+                ? 'Send a reset link to your email if you want to rotate your password.'
+                : 'This account signs in through a federated provider, so password reset is not used here.'}
+            </Text>
+            {canResetPassword ? (
+              <AnimatedPressable
+                style={({ pressed }) => [styles.ghostButton, pressed && styles.buttonPressed, sendingPasswordReset && styles.disabled]}
+                onPress={() => void handlePasswordReset()}
+                disabled={sendingPasswordReset}>
+                <Text style={styles.ghostButtonText}>{sendingPasswordReset ? 'Sending reset email...' : 'Send password reset email'}</Text>
+              </AnimatedPressable>
+            ) : null}
+          </View>
+        </View>
+
+        <View style={styles.section}>
           <Text style={styles.sectionTitle}>Account Details</Text>
 
           <View style={styles.detailCard}>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>UID</Text>
-              <Text style={styles.detailValue}>{profile?.uid || user?.uid || '-'}</Text>
-            </View>
-            <View style={styles.detailDivider} />
             <View style={styles.detailRow}>
               <Text style={styles.detailLabel}>Email</Text>
               <Text style={styles.detailValue}>{email}</Text>
@@ -363,6 +641,23 @@ const styles = StyleSheet.create({
     gap: 16,
     marginTop: 22,
   },
+  avatarWrap: {
+    alignItems: 'center',
+    gap: 10,
+  },
+  avatarButton: {
+    width: 92,
+    height: 92,
+    borderRadius: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarImage: {
+    width: 92,
+    height: 92,
+    borderRadius: 46,
+    backgroundColor: '#BFDBFE',
+  },
   avatar: {
     width: 84,
     height: 84,
@@ -375,6 +670,30 @@ const styles = StyleSheet.create({
     fontSize: 30,
     fontFamily: Typography.roundedBold,
     color: '#1D4ED8',
+  },
+  avatarEditBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#EAF5FF',
+    borderWidth: 2,
+    borderColor: '#5AA9FF',
+  },
+  removePhotoButton: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    backgroundColor: 'rgba(255,255,255,0.26)',
+  },
+  removePhotoText: {
+    fontSize: 11,
+    fontFamily: Typography.roundedBold,
+    color: '#EAF5FF',
   },
   profileCopy: {
     flex: 1,
@@ -440,6 +759,23 @@ const styles = StyleSheet.create({
   section: {
     gap: 14,
   },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  sectionLinkButton: {
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: '#EAF5FF',
+  },
+  sectionLinkText: {
+    fontSize: 12,
+    fontFamily: Typography.roundedBold,
+    color: '#0A4D8C',
+  },
   sectionTitle: {
     fontSize: 22,
     fontFamily: Typography.roundedBold,
@@ -496,10 +832,100 @@ const styles = StyleSheet.create({
     fontFamily: Typography.rounded,
     color: '#17385E',
   },
+  input: {
+    marginTop: 8,
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: '#F4F8FC',
+    fontSize: 15,
+    fontFamily: Typography.rounded,
+    color: '#17385E',
+  },
+  helperText: {
+    marginTop: 6,
+    fontSize: 13,
+    lineHeight: 20,
+    fontFamily: Typography.rounded,
+    color: '#6F8CAB',
+  },
+  secondaryButton: {
+    marginTop: 12,
+    borderRadius: 16,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#0B2447',
+  },
+  secondaryButtonText: {
+    fontSize: 14,
+    fontFamily: Typography.roundedBold,
+    color: '#FFFFFF',
+  },
+  ghostButton: {
+    marginTop: 12,
+    borderRadius: 16,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#EAF5FF',
+  },
+  ghostButtonText: {
+    fontSize: 14,
+    fontFamily: Typography.roundedBold,
+    color: '#0A4D8C',
+  },
   detailDivider: {
     height: 1,
     marginVertical: 14,
     backgroundColor: '#E6EEF8',
+  },
+  detailDividerTight: {
+    borderBottomWidth: 1,
+    borderBottomColor: '#E6EEF8',
+    paddingBottom: 12,
+    marginBottom: 12,
+  },
+  notificationRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  notificationDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 999,
+    marginTop: 6,
+    backgroundColor: '#2563EB',
+  },
+  notificationDotRead: {
+    backgroundColor: '#BFDBFE',
+  },
+  notificationBody: {
+    flex: 1,
+    gap: 4,
+  },
+  notificationTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  notificationTitle: {
+    flex: 1,
+    fontSize: 14,
+    fontFamily: Typography.roundedBold,
+    color: '#17385E',
+  },
+  notificationTime: {
+    fontSize: 12,
+    fontFamily: Typography.roundedBold,
+    color: '#6B87A8',
+  },
+  notificationCopy: {
+    fontSize: 13,
+    lineHeight: 19,
+    fontFamily: Typography.rounded,
+    color: '#6F8CAB',
   },
   signOutButton: {
     flexDirection: 'row',
@@ -514,6 +940,9 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: Typography.roundedBold,
     color: '#FFFFFF',
+  },
+  disabled: {
+    opacity: 0.6,
   },
   buttonPressed: {
     opacity: 0.9,

@@ -11,7 +11,6 @@ import { useAuth } from '@/providers/auth-provider';
 
 const paymentMethods = [
   { id: 'promptpay', title: 'PromptPay', brand: 'QR PromptPay', hint: 'Scan and pay instantly' },
-  { id: 'mobile_banking', title: 'Mobile Banking', brand: 'Thai bank apps', hint: 'Pay from your banking app' },
 ] as const;
 
 export default function PaymentMethodScreen() {
@@ -41,19 +40,8 @@ export default function PaymentMethodScreen() {
         channel: selectedMethod,
       });
 
-      if (selectedMethod === 'promptpay') {
-        router.push({
-          pathname: '/promptpay-qr',
-          params: {
-            sessionId: result.sessionId,
-            transactionId: result.transactionId,
-          },
-        });
-        return;
-      }
-
       router.push({
-        pathname: '/mobile-banking',
+        pathname: '/promptpay-qr',
         params: {
           sessionId: result.sessionId,
           transactionId: result.transactionId,
@@ -89,7 +77,7 @@ export default function PaymentMethodScreen() {
         <View style={styles.amountHero}>
           <Text style={styles.orderText}>Top Up Amount</Text>
           <Text style={styles.amountValue}>{amount.toFixed(2)} Coin</Text>
-          <Text style={styles.timerText}>Choose one channel to continue</Text>
+          <Text style={styles.timerText}>PromptPay is currently the live payment channel.</Text>
         </View>
 
         <View style={styles.methodList}>

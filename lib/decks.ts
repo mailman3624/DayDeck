@@ -1,7 +1,6 @@
 import {
   addDoc,
   collection,
-  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -11,11 +10,13 @@ import {
   serverTimestamp,
   Timestamp,
   updateDoc,
-  writeBatch,
   where,
 } from 'firebase/firestore';
+import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 
-import { db } from '@/lib/firebase';
+import { trackAnalyticsEvent } from '@/lib/analytics';
+import { db, storage } from '@/lib/firebase';
+import { optimizeImageUpload } from '@/lib/image-upload';
 
 export type NoteTypeId = 'basic' | 'reverse' | 'cloze';
 
@@ -49,6 +50,7 @@ export type MarketplaceDeckRecord = {
   noteCount: number;
   isPaid: boolean;
   priceCoins: number;
+  coverImageUrl: string;
   publishedAt?: Date | null;
 };
 
@@ -58,12 +60,17 @@ export type DeckRecord = {
   title: string;
   description: string;
   noteType: NoteTypeId;
+  sourceDeckId: string;
+  sourceSellerId: string;
   visibility: DeckVisibility;
   saleStatus: DeckSaleStatus;
   isPaid: boolean;
   priceCoins: number;
   cardCount: number;
   noteCount: number;
+  coverImageUrl: string;
+  coverImagePath: string;
+  purchasedAt?: Date | null;
   publishedAt?: Date | null;
   createdAt?: Date | null;
   updatedAt?: Date | null;
@@ -142,6 +149,10 @@ function readDate(value: unknown) {
   return null;
 }
 
+function sanitizeFileName(fileName: string) {
+  return fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
 function mapDeckNote(noteDoc: Awaited<ReturnType<typeof getDocs>>['docs'][number]) {
   const data = noteDoc.data() as FirestoreRecord;
 
@@ -180,10 +191,13 @@ export async function createDeckDraft(params: CreateDeckParams) {
     publishedAt: null,
     cardCount: 0,
     noteCount: 0,
+    coverImageUrl: '',
+    coverImagePath: '',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
+  await trackAnalyticsEvent('deck_draft_created', { deckId: deckRef.id, noteType: params.noteType });
   return deckRef.id;
 }
 
@@ -236,12 +250,17 @@ export async function getUserDecks(ownerId: string) {
         title: readString(data.title),
         description: readString(data.description),
         noteType: (readString(data.noteType) || 'basic') as NoteTypeId,
+        sourceDeckId: readString(data.sourceDeckId),
+        sourceSellerId: readString(data.sourceSellerId),
         visibility: (readString(data.visibility) || 'private') as DeckVisibility,
         saleStatus: (readString(data.saleStatus) || 'draft') as DeckSaleStatus,
         isPaid: readBoolean(data.isPaid),
         priceCoins: readNumber(data.priceCoins),
         cardCount: readNumber(data.cardCount),
         noteCount: readNumber(data.noteCount),
+        coverImageUrl: readString(data.coverImageUrl),
+        coverImagePath: readString(data.coverImagePath),
+        purchasedAt: readDate(data.purchasedAt),
         publishedAt: readDate(data.publishedAt),
         createdAt: readDate(data.createdAt),
         updatedAt: readDate(data.updatedAt),
@@ -293,12 +312,17 @@ export async function getDeckById(deckId: string) {
     title: readString(deckData.title),
     description: readString(deckData.description),
     noteType: (readString(deckData.noteType) || 'basic') as NoteTypeId,
+    sourceDeckId: readString(deckData.sourceDeckId),
+    sourceSellerId: readString(deckData.sourceSellerId),
     visibility: (readString(deckData.visibility) || 'private') as DeckVisibility,
     saleStatus: (readString(deckData.saleStatus) || 'draft') as DeckSaleStatus,
     isPaid: readBoolean(deckData.isPaid),
     priceCoins: readNumber(deckData.priceCoins),
     cardCount: readNumber(deckData.cardCount),
     noteCount: readNumber(deckData.noteCount),
+    coverImageUrl: readString(deckData.coverImageUrl),
+    coverImagePath: readString(deckData.coverImagePath),
+    purchasedAt: readDate(deckData.purchasedAt),
     publishedAt: readDate(deckData.publishedAt),
     createdAt: readDate(deckData.createdAt),
     updatedAt: readDate(deckData.updatedAt),
@@ -363,6 +387,7 @@ export async function getMarketplaceDecks(maxItems = 8) {
         saleStatus: (readString(data.saleStatus) || 'draft') as DeckSaleStatus,
         publishedAt: readDate(data.publishedAt),
         isDeleted: readBoolean(data.isDeleted),
+        coverImageUrl: readString(data.coverImageUrl),
       };
     })
     .filter((deck) => !deck.isDeleted && deck.saleStatus === 'listed' && deck.title.trim())
@@ -384,9 +409,11 @@ export async function getMarketplaceDecks(maxItems = 8) {
     noteCount: deck.noteCount,
     isPaid: deck.isPaid,
     priceCoins: deck.priceCoins,
+    coverImageUrl: deck.coverImageUrl,
     publishedAt: deck.publishedAt,
   })) satisfies MarketplaceDeckRecord[];
 }
+
 
 
 export async function getMarketplaceDeckById(deckId: string) {
@@ -411,8 +438,118 @@ export async function getMarketplaceDeckById(deckId: string) {
     noteCount: deck.noteCount,
     isPaid: deck.isPaid,
     priceCoins: deck.priceCoins,
+    coverImageUrl: deck.coverImageUrl,
     publishedAt: deck.publishedAt,
   } satisfies MarketplaceDeckRecord;
+}
+
+
+
+async function assertDeckOwner(deckId: string, ownerId: string) {
+  if (!db) {
+    throw new Error('Firestore is not configured yet.');
+  }
+
+  const deckRef = doc(db, 'decks', deckId);
+  const deckSnap = await getDoc(deckRef);
+
+  if (!deckSnap.exists()) {
+    throw new Error('Deck was not found.');
+  }
+
+  const deckData = deckSnap.data() as FirestoreRecord;
+
+  if (readBoolean(deckData.isDeleted)) {
+    throw new Error('This deck was removed and can no longer be edited.');
+  }
+
+  if (readString(deckData.ownerId) !== ownerId) {
+    throw new Error('You can only update your own deck.');
+  }
+
+  return { deckRef, deckData };
+}
+
+export async function updateDeckCover(params: {
+  deckId: string;
+  ownerId: string;
+  uri: string;
+  fileName?: string;
+  contentType?: string;
+  fileSize?: number | null;
+  width?: number | null;
+  height?: number | null;
+}) {
+  if (!db || !storage) {
+    throw new Error('Firebase storage is not configured yet.');
+  }
+
+  const { deckRef, deckData } = await assertDeckOwner(params.deckId, params.ownerId);
+  const optimized = await optimizeImageUpload({
+    uri: params.uri,
+    fileName: params.fileName,
+    mimeType: params.contentType,
+    fileSize: params.fileSize,
+    width: params.width,
+    height: params.height,
+    label: 'Deck cover',
+    maxDimension: 1600,
+  });
+  const response = await fetch(optimized.uri);
+  const blob = await response.blob();
+  const safeName = sanitizeFileName(optimized.fileName || params.fileName || 'deck-cover.jpg');
+  const filePath = `deck_covers/${params.ownerId}/${params.deckId}/${Date.now()}_${safeName}`;
+  const storageRef = ref(storage, filePath);
+  const previousPath = readString(deckData.coverImagePath);
+
+  await uploadBytes(storageRef, blob, {
+    contentType: optimized.contentType || blob.type || 'image/jpeg',
+  });
+
+  const downloadUrl = await getDownloadURL(storageRef);
+
+  await updateDoc(deckRef, {
+    coverImageUrl: downloadUrl,
+    coverImagePath: filePath,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (previousPath && previousPath !== filePath) {
+    try {
+      await deleteObject(ref(storage, previousPath));
+    } catch {
+      // Ignore stale files during replacement.
+    }
+  }
+
+  await trackAnalyticsEvent('deck_cover_updated', { deckId: params.deckId });
+  return {
+    filePath,
+    downloadUrl,
+  };
+}
+
+export async function removeDeckCover(params: { deckId: string; ownerId: string }) {
+  if (!db || !storage) {
+    throw new Error('Firebase storage is not configured yet.');
+  }
+
+  const { deckRef, deckData } = await assertDeckOwner(params.deckId, params.ownerId);
+  const previousPath = readString(deckData.coverImagePath);
+
+  await updateDoc(deckRef, {
+    coverImageUrl: '',
+    coverImagePath: '',
+    updatedAt: serverTimestamp(),
+  });
+
+  if (previousPath) {
+    try {
+      await deleteObject(ref(storage, previousPath));
+    } catch {
+      // Ignore stale files during cleanup.
+    }
+  }
 }
 
 export async function updateDeckNoteReview(params: {
@@ -474,6 +611,10 @@ export async function updateDeckListing(params: {
     throw new Error('You can only update your own deck listing.');
   }
 
+  if (readString(deckData.sourceDeckId)) {
+    throw new Error('Purchased decks cannot be listed for sale again.');
+  }
+
   const nextVisibility: DeckVisibility = params.saleStatus == 'listed' ? 'public' : 'private';
 
   await updateDoc(deckRef, {
@@ -484,24 +625,42 @@ export async function updateDeckListing(params: {
     publishedAt: params.saleStatus == 'listed' ? serverTimestamp() : null,
     updatedAt: serverTimestamp(),
   });
+
+  await trackAnalyticsEvent('deck_listing_updated', {
+    deckId: params.deckId,
+    saleStatus: params.saleStatus,
+    isPaid: params.isPaid,
+    priceCoins: params.isPaid ? Math.max(0, Math.round(params.priceCoins)) : 0,
+  });
 }
 
-export async function deleteDeck(deckId: string) {
+export async function deleteDeck(params: { deckId: string; ownerId: string }) {
   if (!db) {
     throw new Error('Firestore is not configured yet.');
   }
 
-  const notesSnapshot = await getDocs(collection(db, 'decks', deckId, 'notes'));
-
-  if (notesSnapshot.size > 0) {
-    const batch = writeBatch(db);
-
-    notesSnapshot.docs.forEach((noteDoc) => {
-      batch.delete(noteDoc.ref);
-    });
-
-    await batch.commit();
+  if (!params.ownerId.trim()) {
+    throw new Error('Missing owner id.');
   }
 
-  await deleteDoc(doc(db, 'decks', deckId));
+  const { deckRef, deckData } = await assertDeckOwner(params.deckId, params.ownerId);
+  const previousVisibility = (readString(deckData.visibility) || 'private') as DeckVisibility;
+  const previousSaleStatus = (readString(deckData.saleStatus) || 'draft') as DeckSaleStatus;
+
+  await updateDoc(deckRef, {
+    isDeleted: true,
+    deletedAt: serverTimestamp(),
+    deletedBy: params.ownerId,
+    deletedByAction: 'deck.owner_deleted',
+    deletionReason: 'Removed by deck owner.',
+    moderationSnapshot: {
+      visibility: previousVisibility,
+      saleStatus: previousSaleStatus,
+    },
+    visibility: 'private',
+    saleStatus: 'paused',
+    updatedAt: serverTimestamp(),
+  });
+
+  await trackAnalyticsEvent('deck_deleted_by_owner', { deckId: params.deckId });
 }

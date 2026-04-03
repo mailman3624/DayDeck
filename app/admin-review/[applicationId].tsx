@@ -146,7 +146,7 @@ export default function AdminReviewDetailScreen() {
           action,
           reviewReason: action === 'reject' ? reviewReason.trim() : undefined,
         });
-        router.replace('/admin-reviews');
+        router.replace('/(admin)/reviews');
       } catch (error) {
         Alert.alert('Review failed', error instanceof Error ? error.message : 'Please try again.');
       } finally {

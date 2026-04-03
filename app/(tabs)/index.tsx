@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { useFocusEffect } from '@react-navigation/native';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -8,6 +9,7 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-nat
 import { AnimatedPressable } from '@/components/animated-pressable';
 import { Typography } from '@/constants/typography';
 import { DeckRecord, MarketplaceDeckRecord, getMarketplaceDecks, getUserDeckDueCounts, getUserDecks } from '@/lib/decks';
+import { getUnreadUserNotificationCount } from '@/lib/notifications';
 import { getPurchasedDeckIds } from '@/lib/wallet';
 import { useAuth } from '@/providers/auth-provider';
 
@@ -46,10 +48,10 @@ type MarketSection = {
 };
 
 const categoryDefs: MarketCategory[] = [
-  { id: 'all', label: 'ทั้งหมด', color: '#7DD3CF', predicate: () => true },
-  { id: 'free', label: 'ฟรี', color: '#60A5FA', predicate: (deck) => !deck.isPaid },
-  { id: 'premium', label: 'พรีเมียม', color: '#F59E0B', predicate: (deck) => deck.isPaid },
-  { id: 'basic', label: 'ทั้งหมด', color: '#A78BFA', predicate: (deck) => deck.noteType === 'basic' },
+  { id: 'all', label: 'All', color: '#7DD3CF', predicate: () => true },
+  { id: 'free', label: 'Free', color: '#60A5FA', predicate: (deck) => !deck.isPaid },
+  { id: 'premium', label: 'Premium', color: '#F59E0B', predicate: (deck) => deck.isPaid },
+  { id: 'basic', label: 'Basic', color: '#A78BFA', predicate: (deck) => deck.noteType === 'basic' },
   { id: 'reverse', label: 'Reverse', color: '#FB7185', predicate: (deck) => deck.noteType === 'reverse' },
   { id: 'cloze', label: 'Cloze', color: '#34D399', predicate: (deck) => deck.noteType === 'cloze' },
 ];
@@ -123,10 +125,10 @@ function buildSections(decks: MarketplaceDeckRecord[]) {
   const cloze = decks.filter((deck) => deck.noteType === 'cloze').slice(0, 8);
 
   return [
-    { id: 'latest', title: 'มาใหม่', decks: latest },
-    { id: 'premium', title: 'แนะนำสำหรับซื้อ', decks: premium },
-    { id: 'free', title: 'เริ่มฟรีได้เลย', decks: free },
-    { id: 'basic', title: 'เด็คพื้นฐาน', decks: basic },
+    { id: 'latest', title: 'New Arrivals', decks: latest },
+    { id: 'premium', title: 'Premium Picks', decks: premium },
+    { id: 'free', title: 'Start Free', decks: free },
+    { id: 'basic', title: 'Basic Decks', decks: basic },
     { id: 'reverse', title: 'Reverse Decks', decks: reverse },
     { id: 'cloze', title: 'Cloze Decks', decks: cloze },
   ].filter((section) => section.decks.length > 0) satisfies MarketSection[];
@@ -172,6 +174,8 @@ function CoverCard({ deck, index, purchasedDeckIds }: { deck: MarketplaceDeckRec
       style={({ pressed }) => [styles.coverCard, pressed && styles.buttonPressed]}
       onPress={() => router.push({ pathname: '/deck/[deckId]', params: { deckId: deck.id } })}>
       <View style={[styles.coverArt, { backgroundColor: palette.cover }]}> 
+        {deck.coverImageUrl ? <Image source={{ uri: deck.coverImageUrl }} style={styles.coverImage} contentFit="cover" /> : null}
+        {deck.coverImageUrl ? <View style={styles.coverOverlay} /> : null}
         <View style={[styles.coverBlobLarge, { backgroundColor: `${palette.accent}55` }]} />
         <View style={[styles.coverBlobSmall, { backgroundColor: `${palette.accent}33` }]} />
         <View style={styles.coverTopRow}>
@@ -200,7 +204,7 @@ function CoverCard({ deck, index, purchasedDeckIds }: { deck: MarketplaceDeckRec
 }
 
 export default function HomeTabScreen() {
-  const { user, isConfigured } = useAuth();
+  const { user, profile, isConfigured } = useAuth();
   const [activeTab, setActiveTab] = useState<'decks' | 'creators'>('decks');
   const [activeCategory, setActiveCategory] = useState('all');
   const [reviewDecks, setReviewDecks] = useState<ReviewDeck[]>([]);
@@ -208,6 +212,7 @@ export default function HomeTabScreen() {
   const [marketplaceDecks, setMarketplaceDecks] = useState<MarketplaceDeckRecord[]>([]);
   const [purchasedDeckIds, setPurchasedDeckIds] = useState<Set<string>>(new Set());
   const [loadingDecks, setLoadingDecks] = useState(true);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
 
   const label = user?.displayName || user?.email;
   const totalDue = reviewDecks.reduce((sum, deck) => sum + deck.dueCount, 0);
@@ -252,9 +257,23 @@ export default function HomeTabScreen() {
     }
   }, [isConfigured, user]);
 
+  const loadNotificationCount = useCallback(async () => {
+    if (!user || !isConfigured) {
+      setUnreadNotificationCount(0);
+      return;
+    }
+
+    try {
+      setUnreadNotificationCount(await getUnreadUserNotificationCount(user.uid));
+    } catch {
+      setUnreadNotificationCount(0);
+    }
+  }, [isConfigured, user]);
+
   useFocusEffect(
     useCallback(() => {
       void loadDecks();
+      void loadNotificationCount();
 
       const intervalId = setInterval(() => {
         void loadDecks('background');
@@ -263,7 +282,7 @@ export default function HomeTabScreen() {
       return () => {
         clearInterval(intervalId);
       };
-    }, [loadDecks])
+    }, [loadDecks, loadNotificationCount])
   );
 
   const filteredDecks = useMemo(() => {
@@ -292,19 +311,17 @@ export default function HomeTabScreen() {
         <View style={styles.headerTopRow}>
           <View style={styles.marketTabs}>
             <AnimatedPressable style={({ pressed }) => [styles.marketTab, activeTab === 'decks' && styles.marketTabActive, pressed && styles.buttonPressed]} onPress={() => setActiveTab('decks')}>
-              <Text style={[styles.marketTabText, activeTab === 'decks' && styles.marketTabTextActive]}>เด็ค</Text>
+              <Text style={[styles.marketTabText, activeTab === 'decks' && styles.marketTabTextActive]}>Decks</Text>
             </AnimatedPressable>
             <AnimatedPressable style={({ pressed }) => [styles.marketTab, activeTab === 'creators' && styles.marketTabActive, pressed && styles.buttonPressed]} onPress={() => setActiveTab('creators')}>
-              <Text style={[styles.marketTabText, activeTab === 'creators' && styles.marketTabTextActive]}>ครีเอเตอร์</Text>
+              <Text style={[styles.marketTabText, activeTab === 'creators' && styles.marketTabTextActive]}>Creators</Text>
             </AnimatedPressable>
           </View>
 
           <View style={styles.headerActions}>
-            <AnimatedPressable style={({ pressed }) => [styles.circleButton, pressed && styles.buttonPressed]}>
-              <Ionicons name="search" size={22} color="#111827" />
-            </AnimatedPressable>
             <AnimatedPressable style={({ pressed }) => [styles.avatarButton, pressed && styles.buttonPressed]} onPress={() => router.push('/profile')}>
-              <Text style={styles.avatarText}>{getInitial(label)}</Text>
+              {profile?.photoURL ? <Image source={{ uri: profile.photoURL }} style={styles.avatarImage} contentFit="cover" /> : <Text style={styles.avatarText}>{getInitial(label)}</Text>}
+              {unreadNotificationCount > 0 ? <View style={styles.avatarBadge}><Text style={styles.avatarBadgeText}>{unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}</Text></View> : null}
             </AnimatedPressable>
           </View>
         </View>
@@ -317,7 +334,7 @@ export default function HomeTabScreen() {
               <Ionicons name="flash-outline" size={16} color="#0F172A" />
             </View>
             <View style={styles.studyStripBody}>
-              <Text style={styles.studyStripTitle}>กลับไปทบทวน</Text>
+              <Text style={styles.studyStripTitle}>Resume Reviews</Text>
               <Text style={styles.studyStripCopy}>{totalDue} cards are due across your deck library.</Text>
             </View>
             <View style={styles.studyStripBadge}>
@@ -349,6 +366,8 @@ export default function HomeTabScreen() {
                         key={deck.id}
                         style={({ pressed }) => [styles.featuredCard, { backgroundColor: palette.cover }, pressed && styles.buttonPressed]}
                         onPress={() => router.push({ pathname: '/deck/[deckId]', params: { deckId: deck.id } })}>
+                        {deck.coverImageUrl ? <Image source={{ uri: deck.coverImageUrl }} style={styles.featuredImage} contentFit="cover" /> : null}
+                        {deck.coverImageUrl ? <View style={styles.featuredOverlay} /> : null}
                         <View style={[styles.featuredBlobLarge, { backgroundColor: `${palette.accent}44` }]} />
                         <View style={[styles.featuredBlobSmall, { backgroundColor: `${palette.accent}22` }]} />
                         <View style={styles.featuredHeader}>
@@ -377,7 +396,7 @@ export default function HomeTabScreen() {
               </View>
             ) : (
               <View style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>ยังไม่มีเด็คที่เปิดขาย</Text>
+                <Text style={styles.emptyTitle}>No live decks yet</Text>
                 <Text style={styles.emptyCopy}>Publish a public deck from My Deck and it will appear here automatically.</Text>
               </View>
             )}
@@ -386,10 +405,6 @@ export default function HomeTabScreen() {
               <View key={section.id} style={styles.section}>
                 <View style={styles.sectionHeader}>
                   <Text style={styles.sectionTitle}>{section.title}</Text>
-                  <AnimatedPressable style={({ pressed }) => [styles.seeAllButton, pressed && styles.buttonPressed]}>
-                    <Text style={styles.seeAllText}>See all</Text>
-                    <Ionicons name="chevron-forward" size={18} color="#111827" />
-                  </AnimatedPressable>
                 </View>
 
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.deckRow}>
@@ -403,11 +418,7 @@ export default function HomeTabScreen() {
             {creatorSummaries.length > 0 ? (
               <View style={styles.section}>
                 <View style={styles.sectionHeader}>
-                  <Text style={styles.sectionTitle}>ครีเอเตอร์เด่น</Text>
-                  <AnimatedPressable style={({ pressed }) => [styles.seeAllButton, pressed && styles.buttonPressed]} onPress={() => setActiveTab('creators')}>
-                    <Text style={styles.seeAllText}>See all</Text>
-                    <Ionicons name="chevron-forward" size={18} color="#111827" />
-                  </AnimatedPressable>
+                  <Text style={styles.sectionTitle}>Featured Creators</Text>
                 </View>
 
                 <View style={styles.creatorPreviewList}>
@@ -431,14 +442,14 @@ export default function HomeTabScreen() {
           <View style={styles.creatorSection}>
             {creatorSummaries.length === 0 ? (
               <View style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>ยังไม่มีครีเอเตอร์</Text>
+                <Text style={styles.emptyTitle}>No creators yet</Text>
                 <Text style={styles.emptyCopy}>Creator profiles appear here automatically once public decks are live.</Text>
               </View>
             ) : (
               creatorSummaries.map((creator, index) => {
                 const palette = getCardPalette(index);
                 return (
-                  <AnimatedPressable key={creator.id} style={({ pressed }) => [styles.creatorCard, pressed && styles.buttonPressed]}>
+                  <View key={creator.id} style={styles.creatorCard}>
                     <View style={[styles.creatorAvatar, { backgroundColor: palette.cover }]}> 
                       <Text style={[styles.creatorAvatarText, { color: palette.ink }]}>{getInitial(creator.name)}</Text>
                     </View>
@@ -456,7 +467,7 @@ export default function HomeTabScreen() {
                     <View style={styles.creatorSummaryPill}>
                       <Text style={styles.creatorSummaryPillText}>{creator.paidDecks} paid</Text>
                     </View>
-                  </AnimatedPressable>
+                  </View>
                 );
               })
             )}
@@ -532,8 +543,32 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#1E3A8A',
   },
+  avatarImage: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+  },
   avatarText: {
     fontSize: 16,
+    fontFamily: Typography.roundedBold,
+    color: '#FFFFFF',
+  },
+  avatarBadge: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 999,
+    paddingHorizontal: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#DC2626',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+  avatarBadgeText: {
+    fontSize: 10,
     fontFamily: Typography.roundedBold,
     color: '#FFFFFF',
   },
@@ -635,6 +670,13 @@ const styles = StyleSheet.create({
     borderRadius: 48,
     left: -18,
     bottom: -18,
+  },
+  featuredImage: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  featuredOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(10, 28, 48, 0.22)',
   },
   featuredHeader: {
     flexDirection: 'row',
@@ -750,6 +792,13 @@ const styles = StyleSheet.create({
     borderRadius: 35,
     left: -14,
     bottom: -14,
+  },
+  coverImage: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  coverOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(12, 30, 52, 0.18)',
   },
   coverTopRow: {
     flexDirection: 'row',

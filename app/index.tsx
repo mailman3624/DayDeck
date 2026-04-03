@@ -12,7 +12,7 @@ export default function SplashScreen() {
 
   useEffect(() => {
     if (authReady && user) {
-      router.replace(profile?.role === 'admin' ? '/admin' : '/(tabs)');
+      router.replace(profile?.role === 'admin' ? '/(admin)' : '/(tabs)');
     }
   }, [authReady, profile?.role, user]);
 

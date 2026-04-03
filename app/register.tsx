@@ -6,9 +6,16 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from
 
 import { AnimatedPressable } from '@/components/animated-pressable';
 import { Typography } from '@/constants/typography';
+import { getNetworkErrorMessage } from '@/lib/firebase-errors';
 import { useAuth } from '@/providers/auth-provider';
 
 function getFirebaseMessage(error: unknown) {
+  const networkMessage = getNetworkErrorMessage(error);
+
+  if (networkMessage) {
+    return networkMessage;
+  }
+
   if (error instanceof FirebaseError) {
     switch (error.code) {
       case 'auth/email-already-in-use':
@@ -40,7 +47,7 @@ export default function RegisterScreen() {
 
   useEffect(() => {
     if (authReady && user) {
-      router.replace(profile?.role === 'admin' ? '/admin' : '/(tabs)');
+      router.replace(profile?.role === 'admin' ? '/(admin)' : '/(tabs)');
     }
   }, [authReady, profile?.role, user]);
 
@@ -289,3 +296,4 @@ const styles = StyleSheet.create({
     opacity: 0.92,
   },
 });
+

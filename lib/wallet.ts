@@ -19,6 +19,7 @@ import * as Crypto from 'expo-crypto';
 import { httpsCallable } from 'firebase/functions';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 
+import { trackAnalyticsEvent } from '@/lib/analytics';
 import { db, functions, promptPayRecipientId, storage } from '@/lib/firebase';
 import { createPromptPayPayload } from '@/lib/promptpay';
 
@@ -413,6 +414,7 @@ export async function createWithdrawalRequest(params: {
     bankCode: params.payoutBankCode?.trim() || '',
   });
 
+  await trackAnalyticsEvent('withdrawal_requested', { amount: params.amount, payoutMethod: params.payoutMethod });
   return result.data;
 }
 
@@ -424,6 +426,7 @@ export async function purchaseDeck(deckId: string) {
 
   const callable = httpsCallable<{ deckId: string }, DeckPurchaseResult>(functions, 'purchaseDeck');
   const result = await callable({ deckId });
+  await trackAnalyticsEvent('deck_purchased', { deckId, amount: result.data.amount });
   return result.data;
 }
 
@@ -478,6 +481,7 @@ export async function createTopUpPayment(params: {
     updatedAt: serverTimestamp(),
   });
 
+  await trackAnalyticsEvent('top_up_session_created', { amount: params.amount, channel: params.channel, sessionId: sessionRef.id });
   return {
     transactionId: transactionRef.id,
     sessionId: sessionRef.id,

@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { useFocusEffect } from '@react-navigation/native';
 import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -166,6 +167,7 @@ export default function DeckDetailScreen() {
         {deck ? (
           <>
             <View style={styles.heroCard}>
+              {deck.coverImageUrl ? <Image source={{ uri: deck.coverImageUrl }} style={styles.heroImage} contentFit="cover" /> : null}
               <View style={styles.heroTopRow}>
                 <View style={styles.heroBadge}>
                   <Text style={styles.heroBadgeText}>{alreadyPurchased ? 'Purchased deck' : getDeckBadge(deck)}</Text>
@@ -337,6 +339,12 @@ const styles = StyleSheet.create({
     backgroundColor: '#EAF3FF',
     gap: 16,
     overflow: 'hidden',
+  },
+  heroImage: {
+    width: '100%',
+    height: 220,
+    borderRadius: 22,
+    backgroundColor: '#DCEEFF',
   },
   heroTopRow: {
     flexDirection: 'row',

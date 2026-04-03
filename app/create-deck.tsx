@@ -1,12 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
+import { Image } from 'expo-image';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { AnimatedPressable } from '@/components/animated-pressable';
 import { Typography } from '@/constants/typography';
-import { addDeckNote, createDeckDraft, getDeckById, NoteTypeId } from '@/lib/decks';
+import { addDeckNote, createDeckDraft, getDeckById, NoteTypeId, removeDeckCover, updateDeckCover } from '@/lib/decks';
 import { useAuth } from '@/providers/auth-provider';
 import { db } from '@/lib/firebase';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
@@ -29,7 +31,7 @@ type BulkNoteDraft = {
   extra: string;
 };
 
-const templates: BuilderTemplate[] = [
+const allTemplates: BuilderTemplate[] = [
   {
     id: 'basic',
     title: 'Basic',
@@ -55,6 +57,8 @@ const templates: BuilderTemplate[] = [
     background: '#F2EBFF',
   },
 ];
+
+const templates = allTemplates.filter((template) => template.id === 'basic');
 
 function createEmptyBulkRow(labelNumber: number): BulkNoteDraft {
   return {
@@ -86,10 +90,12 @@ export default function CreateDeckScreen() {
   const [savingDeck, setSavingDeck] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
   const [loadingDeck, setLoadingDeck] = useState(false);
+  const [coverImageUrl, setCoverImageUrl] = useState('');
+  const [uploadingCover, setUploadingCover] = useState(false);
 
   const requestedDeckId = typeof params.deckId === 'string' ? params.deckId : '';
 
-  const selectedTemplate = templates.find((template) => template.id === noteType) ?? templates[0];
+  const selectedTemplate = allTemplates.find((template) => template.id === noteType) ?? templates[0];
   const generatedCardCount = noteType === 'reverse' ? 2 : 1;
   const validBulkNotes = bulkRows.filter((note) => note.front.trim() && note.back.trim());
 
@@ -114,6 +120,7 @@ export default function CreateDeckScreen() {
         setDeckName(nextDeck.title);
         setDeckDescription(nextDeck.description);
         setNoteType(nextDeck.noteType);
+        setCoverImageUrl(nextDeck.coverImageUrl);
       } catch (error) {
         if (!cancelled) {
           Alert.alert('Unable to load deck', error instanceof Error ? error.message : 'Please try again.');
@@ -272,6 +279,72 @@ export default function CreateDeckScreen() {
     });
   };
 
+
+  const handlePickCover = async () => {
+    try {
+      if (!user) {
+        throw new Error('Please sign in before uploading a cover.');
+      }
+
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+      if (!permission.granted) {
+        Alert.alert('Permission required', 'Allow photo library access to upload a deck cover.');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [4, 5],
+        quality: 0.9,
+      });
+
+      if (result.canceled || !result.assets[0]) {
+        return;
+      }
+
+      setUploadingCover(true);
+
+      const nextDeckId = await ensureDeckDraft();
+      const asset = result.assets[0];
+      const upload = await updateDeckCover({
+        deckId: nextDeckId,
+        ownerId: user.uid,
+        uri: asset.uri,
+        fileName: asset.fileName || 'deck-cover.jpg',
+        contentType: asset.mimeType || 'image/jpeg',
+        fileSize: asset.fileSize,
+        width: asset.width,
+        height: asset.height,
+      });
+
+      setCoverImageUrl(upload.downloadUrl);
+      Alert.alert('Cover updated', 'This deck now has a cover image.');
+    } catch (error) {
+      Alert.alert('Unable to upload cover', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
+  const handleRemoveCover = async () => {
+    if (!deckId || !user || !coverImageUrl) {
+      return;
+    }
+
+    setUploadingCover(true);
+
+    try {
+      await removeDeckCover({ deckId, ownerId: user.uid });
+      setCoverImageUrl('');
+    } catch (error) {
+      Alert.alert('Unable to remove cover', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
@@ -355,12 +428,52 @@ export default function CreateDeckScreen() {
               <Text style={styles.setupHint}>{generatedCardCount} cards per note</Text>
             </View>
           </View>
+
+          <View style={styles.coverPanel}>
+            <View style={styles.coverHeader}>
+              <View>
+                <Text style={styles.coverTitle}>Deck Cover</Text>
+                <Text style={styles.coverCopy}>Add one image to represent this deck in your library and the marketplace.</Text>
+              </View>
+              <View style={styles.coverStatusPill}>
+                <Text style={styles.coverStatusText}>{coverImageUrl ? 'Ready' : 'Optional'}</Text>
+              </View>
+            </View>
+
+            {coverImageUrl ? (
+              <Image source={{ uri: coverImageUrl }} style={styles.coverPreview} contentFit="cover" />
+            ) : (
+              <View style={styles.coverEmptyState}>
+                <Ionicons name="image-outline" size={24} color="#0A4D8C" />
+                <Text style={styles.coverEmptyText}>No cover uploaded yet</Text>
+              </View>
+            )}
+
+            <View style={styles.coverActions}>
+              <AnimatedPressable
+                wrapperStyle={styles.coverActionWrap}
+                style={({ pressed }) => [styles.coverPrimaryButton, uploadingCover && styles.disabledButton, pressed && styles.buttonPressed]}
+                onPress={handlePickCover}
+                disabled={uploadingCover || loadingDeck || !isConfigured}>
+                {uploadingCover ? <ActivityIndicator color="#0A4D8C" /> : <Text style={styles.coverPrimaryButtonText}>{coverImageUrl ? 'Replace Cover' : 'Upload Cover'}</Text>}
+              </AnimatedPressable>
+              {coverImageUrl ? (
+                <AnimatedPressable
+                  wrapperStyle={styles.coverActionWrap}
+                  style={({ pressed }) => [styles.coverSecondaryButton, uploadingCover && styles.disabledButton, pressed && styles.buttonPressed]}
+                  onPress={handleRemoveCover}
+                  disabled={uploadingCover}>
+                  <Text style={styles.coverSecondaryButtonText}>Remove</Text>
+                </AnimatedPressable>
+              ) : null}
+            </View>
+          </View>
         </View>
 
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Note Types</Text>
-            <Text style={styles.sectionAction}>Tap to switch</Text>
+            <Text style={styles.sectionTitle}>Note Type</Text>
+            <Text style={styles.sectionAction}>Basic only</Text>
           </View>
 
           <ScrollView
@@ -756,6 +869,93 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: Typography.rounded,
     color: '#EAF5FF',
+  },
+  coverPanel: {
+    marginTop: 18,
+    borderRadius: 22,
+    padding: 16,
+    gap: 12,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  coverHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  coverTitle: {
+    fontSize: 16,
+    fontFamily: Typography.roundedBold,
+    color: '#FFFFFF',
+  },
+  coverCopy: {
+    marginTop: 4,
+    fontSize: 13,
+    lineHeight: 19,
+    fontFamily: Typography.rounded,
+    color: '#EAF5FF',
+    maxWidth: 230,
+  },
+  coverStatusPill: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+  },
+  coverStatusText: {
+    fontSize: 12,
+    fontFamily: Typography.roundedBold,
+    color: '#FFFFFF',
+  },
+  coverPreview: {
+    width: '100%',
+    height: 180,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  coverEmptyState: {
+    height: 180,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  coverEmptyText: {
+    fontSize: 13,
+    fontFamily: Typography.roundedBold,
+    color: '#EAF5FF',
+  },
+  coverActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  coverActionWrap: {
+    flex: 1,
+  },
+  coverPrimaryButton: {
+    minHeight: 48,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#EAF5FF',
+  },
+  coverPrimaryButtonText: {
+    fontSize: 13,
+    fontFamily: Typography.roundedBold,
+    color: '#0A4D8C',
+  },
+  coverSecondaryButton: {
+    minHeight: 48,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(11,36,71,0.28)',
+  },
+  coverSecondaryButtonText: {
+    fontSize: 13,
+    fontFamily: Typography.roundedBold,
+    color: '#FFFFFF',
   },
   section: {
     gap: 14,

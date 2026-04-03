@@ -1,12 +1,26 @@
 const admin = require('firebase-admin');
 const { onCall, HttpsError } = require('firebase-functions/v2/https');
+const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { logger } = require('firebase-functions');
 const vision = require('@google-cloud/vision');
+const { FieldValue, Timestamp } = require('firebase-admin/firestore');
+const {
+  normalizeModerationReason,
+  sanitizeDeckSaleStatus,
+  sanitizeDeckVisibility,
+  sanitizeSellerStatus,
+  sanitizeUserRole,
+} = require('./admin-moderation');
+const { aggregateAdminMetrics } = require('./admin-metrics');
+const { buildRateLimitDocId, evaluateRateLimit } = require('./rate-limit');
+const { computePurchaseAmounts } = require('./purchase-flow');
+const { evaluateWithdrawalReview } = require('./withdrawal-review');
+const { evaluateSellerApplicationReview } = require('./seller-review');
+const { createRetentionPolicies } = require('./retention-policy');
 
 admin.initializeApp();
 
 const db = admin.firestore();
-const FieldValue = admin.firestore.FieldValue;
 const visionClient = new vision.ImageAnnotatorClient();
 
 const PLATFORM_OWNER_UID = process.env.PLATFORM_OWNER_UID || 'EfXLHrGh1ogwfc5Dn8ijgJVIDZB3';
@@ -38,6 +52,35 @@ async function getAdminActor(auth) {
 }
 
 
+async function enforceRateLimit({ scope, actorId, limit, windowMs }) {
+  const nowMs = Date.now();
+  const rateLimitRef = db.collection('_system_rate_limits').doc(buildRateLimitDocId(scope, actorId));
+
+  await db.runTransaction(async (transaction) => {
+    const rateLimitSnap = await transaction.get(rateLimitRef);
+    const decision = evaluateRateLimit(rateLimitSnap.exists ? rateLimitSnap.data() : null, {
+      limit,
+      windowMs,
+      nowMs,
+    });
+
+    if (!decision.allowed) {
+      throw new HttpsError('resource-exhausted', `Too many ${scope} actions. Try again in ${Math.ceil(decision.retryAfterMs / 1000)} seconds.`);
+    }
+
+    transaction.set(rateLimitRef, {
+      scope,
+      actorId,
+      limit: Math.max(1, Number(limit || 1)),
+      windowMs: Math.max(1000, Number(windowMs || 60_000)),
+      bucketStartMs: decision.nextState.bucketStartMs,
+      count: decision.nextState.count,
+      updatedAt: FieldValue.serverTimestamp(),
+      expiresAt: Timestamp.fromMillis(decision.nextState.bucketStartMs + Math.max(1000, Number(windowMs || 60_000))),
+    }, { merge: true });
+  });
+}
+
 async function writeAdminAuditLog(entry) {
   try {
     await db.collection('admin_audit_logs').add({
@@ -48,6 +91,60 @@ async function writeAdminAuditLog(entry) {
     logger.error('Failed to write admin audit log', error);
   }
 }
+
+async function writeUserNotification(entry) {
+  const userId = String(entry?.userId || '').trim();
+
+  if (!userId) {
+    return;
+  }
+
+  try {
+    await db.collection('users').doc(userId).collection('notifications').add({
+      title: String(entry.title || ''),
+      body: String(entry.body || ''),
+      type: String(entry.type || 'system'),
+      targetId: String(entry.targetId || ''),
+      targetType: String(entry.targetType || ''),
+      action: String(entry.action || ''),
+      isRead: false,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  } catch (error) {
+    logger.error('Failed to write user notification', error);
+  }
+}
+
+exports.trackAnalyticsEvent = onCall({ invoker: 'public' }, async (request) => {
+  const auth = request.auth || null;
+  const eventName = String(request.data?.eventName || '').trim();
+  const payload = request.data?.payload && typeof request.data.payload === 'object' ? request.data.payload : {};
+
+  if (!eventName) {
+    throw new HttpsError('invalid-argument', 'eventName is required.');
+  }
+
+  let actorRole = '';
+  if (auth?.uid) {
+    try {
+      const actorSnap = await db.collection('users').doc(auth.uid).get();
+      actorRole = String(actorSnap.data()?.role || '');
+    } catch (error) {
+      logger.warn('Failed to resolve analytics actor role', error);
+    }
+  }
+
+  await db.collection('analytics_events').add({
+    eventName,
+    payload,
+    userId: String(auth?.uid || ''),
+    actorRole,
+    platform: String(payload.platform || ''),
+    createdAt: FieldValue.serverTimestamp(),
+  });
+
+  return { status: 'tracked' };
+});
 
 async function deleteDocsByQuery(query, batchSize = 100) {
   while (true) {
@@ -63,6 +160,33 @@ async function deleteDocsByQuery(query, batchSize = 100) {
 async function deleteDeckDocument(deckRef) {
   await db.recursiveDelete(deckRef);
 }
+async function deleteDocsBefore({ collection, field, cutoffDate, batchSize = 100 }) {
+  let deletedCount = 0;
+
+  while (true) {
+    const snap = await db
+      .collection(collection)
+      .where(field, '<=', Timestamp.fromDate(cutoffDate))
+      .limit(batchSize)
+      .get();
+
+    if (snap.empty) {
+      break;
+    }
+
+    const batch = db.batch();
+    snap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+    await batch.commit();
+    deletedCount += snap.size;
+
+    if (snap.size < batchSize) {
+      break;
+    }
+  }
+
+  return deletedCount;
+}
+
 const PLATFORM_FEE_PERCENT = Number(process.env.PLATFORM_FEE_PERCENT || 10);
 
 function walletDefaults(userId) {
@@ -299,7 +423,7 @@ async function creditWalletForSlip({ submissionRef, sessionRef, transactionRef, 
     transaction.update(submissionRef, {
       ocrText: ocr.text,
       ocrAmount: ocr.amount,
-      ocrPaidAt: ocr.paidAt ? admin.firestore.Timestamp.fromDate(ocr.paidAt) : null,
+      ocrPaidAt: ocr.paidAt ? Timestamp.fromDate(ocr.paidAt) : null,
       ocrReceiver: ocr.recipientText,
       ocrReference: ocr.reference,
       confidence: ocr.confidence,
@@ -580,7 +704,7 @@ async function processSlipSubmissionById(submissionId, authUid) {
       await submissionRef.update({
         ocrText,
         ocrAmount,
-        ocrPaidAt: paidAt ? admin.firestore.Timestamp.fromDate(paidAt) : null,
+        ocrPaidAt: paidAt ? Timestamp.fromDate(paidAt) : null,
         ocrReceiver: recipientMatched ? recipientId : '',
         ocrReference: reference,
         confidence,
@@ -602,7 +726,7 @@ async function processSlipSubmissionById(submissionId, authUid) {
     await submissionRef.update({
       ocrText,
       ocrAmount,
-      ocrPaidAt: paidAt ? admin.firestore.Timestamp.fromDate(paidAt) : null,
+      ocrPaidAt: paidAt ? Timestamp.fromDate(paidAt) : null,
       ocrReceiver: recipientMatched ? recipientId : '',
       ocrReference: reference,
       confidence,
@@ -666,6 +790,7 @@ exports.processSlipSubmissionNow = onCall({ invoker: 'public' }, async (request)
 
 exports.reviewSlipSubmission = onCall({ invoker: 'public' }, async (request) => {
   const actor = await getAdminActor(request.auth);
+  await enforceRateLimit({ scope: 'admin_review_slip', actorId: actor.uid, limit: 30, windowMs: 10 * 60 * 1000 });
 
   const submissionId = String(request.data?.submissionId || '');
   const action = String(request.data?.action || '');
@@ -705,6 +830,16 @@ exports.reviewSlipSubmission = onCall({ invoker: 'public' }, async (request) => 
       before: { status: String(submission.status || 'pending_review') },
       after: { status: 'rejected' },
       reason: reviewReason,
+    });
+
+    await writeUserNotification({
+      userId: String(submission.userId || ''),
+      type: 'billing',
+      action: 'slip_submission.reviewed',
+      targetType: 'slip_submission',
+      targetId: submissionId,
+      title: 'Top-up slip rejected',
+      body: reviewReason || 'Your payment slip was rejected by admin review.',
     });
 
     return { status: 'rejected' };
@@ -767,12 +902,23 @@ exports.reviewSlipSubmission = onCall({ invoker: 'public' }, async (request) => 
     after: { status: 'paid' },
   });
 
+  await writeUserNotification({
+    userId: String(submission.userId || ''),
+    type: 'billing',
+    action: 'slip_submission.reviewed',
+    targetType: 'slip_submission',
+    targetId: submissionId,
+    title: 'Top-up approved',
+    body: `Your top-up for ${Number(submission.amount || 0)} THB was approved and credited to your wallet.`,
+  });
+
   return { status: 'paid' };
 });
 
 
 exports.reviewSellerApplication = onCall({ invoker: 'public' }, async (request) => {
   const actor = await getAdminActor(request.auth);
+  await enforceRateLimit({ scope: 'admin_review_seller', actorId: actor.uid, limit: 20, windowMs: 10 * 60 * 1000 });
 
   const applicationId = String(request.data?.applicationId || '');
   const action = String(request.data?.action || '');
@@ -809,46 +955,46 @@ exports.reviewSellerApplication = onCall({ invoker: 'public' }, async (request) 
     }
 
     const applicationData = freshApplication.data() || {};
-    const nextStatus = action === 'approve' ? 'approved' : 'rejected';
+    const freshUser = await transaction.get(userRef);
+    const userData = freshUser.exists ? (freshUser.data() || {}) : {};
+
+    if (freshUser.exists) {
+      previousUserRole = String(userData.role || 'buyer');
+      previousSellerStatus = String(userData.sellerStatus || 'none');
+    }
+
+    let reviewPlan;
+    try {
+      reviewPlan = evaluateSellerApplicationReview({
+        action,
+        userExists: freshUser.exists,
+        userRole: String(userData.role || 'buyer'),
+      });
+    } catch (error) {
+      throw new HttpsError('failed-precondition', error.message);
+    }
 
     transaction.update(applicationRef, {
       userId: String(applicationData.userId || '').trim() || resolvedUserId,
-      status: nextStatus,
+      status: reviewPlan.applicationStatus,
       rejectionReason: action === 'reject' ? reviewReason || 'Rejected by admin.' : '',
-      orphanedUser: false,
+      orphanedUser: reviewPlan.orphanedUser,
       reviewedBy: request.auth.uid,
       reviewedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    const freshUser = await transaction.get(userRef);
-
     if (!freshUser.exists) {
-      if (action === 'approve') {
-        throw new HttpsError(
-          'failed-precondition',
-          'Cannot approve this seller application because the linked user record no longer exists.'
-        );
-      }
-
-      transaction.update(applicationRef, {
-        orphanedUser: true,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-
       return;
     }
 
-    const userData = freshUser.data() || {};
-    previousUserRole = String(userData.role || 'buyer');
-    previousSellerStatus = String(userData.sellerStatus || 'none');
     const userPatch = {
-      sellerStatus: action === 'approve' ? 'verified' : 'rejected',
+      sellerStatus: reviewPlan.userPatch?.sellerStatus,
       updatedAt: new Date().toISOString(),
     };
 
-    if (!isAdminRole(userData.role)) {
-      userPatch.role = action === 'approve' ? 'seller' : 'buyer';
+    if (reviewPlan.userPatch?.role) {
+      userPatch.role = reviewPlan.userPatch.role;
     }
 
     transaction.set(userRef, userPatch, { merge: true });
@@ -872,7 +1018,62 @@ exports.reviewSellerApplication = onCall({ invoker: 'public' }, async (request) 
     reason: reviewReason || '',
   });
 
+  await writeUserNotification({
+    userId: resolvedUserId,
+    type: 'seller_application',
+    action: 'seller_application.reviewed',
+    targetType: 'seller_application',
+    targetId: applicationId,
+    title: action === 'approve' ? 'Seller application approved' : 'Seller application needs changes',
+    body: action === 'approve' ? 'Your seller profile is now verified and ready to publish paid decks.' : reviewReason || 'Your seller application was rejected by admin review.',
+  });
+
   return { status: action === 'approve' ? 'approved' : 'rejected' };
+});
+
+
+exports.getAdminMetrics = onCall({ invoker: 'public' }, async (request) => {
+  await getAdminActor(request.auth);
+
+  const periodDays = Math.min(30, Math.max(1, Number(request.data?.periodDays || 7)));
+  const eventsLimit = Math.min(300, Math.max(20, Number(request.data?.eventsLimit || 120)));
+  const now = new Date();
+  const previousStartDate = new Date(now.getTime() - periodDays * 2 * 24 * 60 * 60 * 1000);
+  const eventsSnap = await db
+    .collection('analytics_events')
+    .where('createdAt', '>=', Timestamp.fromDate(previousStartDate))
+    .get();
+
+  const normalizedEvents = eventsSnap.docs.map((docSnap) => {
+    const data = docSnap.data() || {};
+    const payload = data.payload && typeof data.payload === 'object' ? data.payload : {};
+    const createdAtDate = data.createdAt?.toDate ? data.createdAt.toDate() : null;
+    return {
+      id: docSnap.id,
+      eventName: String(data.eventName || ''),
+      userId: String(data.userId || ''),
+      actorRole: String(data.actorRole || ''),
+      platform: String(data.platform || payload.platform || ''),
+      payload,
+      createdAt: createdAtDate ? createdAtDate.toISOString() : null,
+    };
+  });
+
+  const aggregated = aggregateAdminMetrics(normalizedEvents, periodDays, now);
+
+  return {
+    periodDays,
+    totals: aggregated.totals,
+    previousTotals: aggregated.previousTotals,
+    revenue: aggregated.revenue,
+    previousRevenue: aggregated.previousRevenue,
+    topEvents: aggregated.topEvents,
+    platformBreakdown: aggregated.platformBreakdown,
+    actorRoleBreakdown: aggregated.actorRoleBreakdown,
+    eventGroups: aggregated.eventGroups,
+    dailySeries: aggregated.dailySeries,
+    events: aggregated.currentEvents.slice(0, eventsLimit),
+  };
 });
 
 exports.getAdminDashboard = onCall({ invoker: 'public' }, async (request) => {
@@ -1016,9 +1217,6 @@ exports.getAdminUsers = onCall({ invoker: 'public' }, async (request) => {
     }
 
     const userData = userSnap.data() || {};
-    if (Boolean(userData.isDeleted)) {
-      return { users: [] };
-    }
     return {
       users: [
         {
@@ -1059,7 +1257,6 @@ exports.getAdminUsers = onCall({ invoker: 'public' }, async (request) => {
         sellerStatus: String(data.sellerStatus || 'none'),
         createdAt: String(data.createdAt || ''),
         updatedAt: String(data.updatedAt || ''),
-      deletedAt: data.deletedAt?.toDate ? data.deletedAt.toDate().toISOString() : String(data.deletedAt || ''),
         deletedAt: data.deletedAt?.toDate ? data.deletedAt.toDate().toISOString() : String(data.deletedAt || ''),
       };
     });
@@ -1080,6 +1277,7 @@ exports.getAdminUsers = onCall({ invoker: 'public' }, async (request) => {
       sellerStatus: String(data.sellerStatus || 'none'),
       createdAt: String(data.createdAt || ''),
       updatedAt: String(data.updatedAt || ''),
+      deletedAt: data.deletedAt?.toDate ? data.deletedAt.toDate().toISOString() : String(data.deletedAt || ''),
     };
   });
 
@@ -1088,6 +1286,7 @@ exports.getAdminUsers = onCall({ invoker: 'public' }, async (request) => {
 
 exports.updateAdminUser = onCall({ invoker: 'public' }, async (request) => {
   const actor = await getAdminActor(request.auth);
+  await enforceRateLimit({ scope: 'admin_update_user', actorId: actor.uid, limit: 40, windowMs: 10 * 60 * 1000 });
 
   const userId = String(request.data?.userId || '').trim();
   const sellerStatus = String(request.data?.sellerStatus || '').trim();
@@ -1149,24 +1348,38 @@ exports.updateAdminUser = onCall({ invoker: 'public' }, async (request) => {
 
 exports.deleteAdminUser = onCall({ invoker: 'public' }, async (request) => {
   const actor = await getAdminActor(request.auth);
+  await enforceRateLimit({ scope: 'admin_destructive_user', actorId: actor.uid, limit: 10, windowMs: 10 * 60 * 1000 });
   const userId = String(request.data?.userId || '').trim();
-  const reason = String(request.data?.reason || '').trim();
+  let reason = String(request.data?.reason || '').trim();
   if (!userId) throw new HttpsError('invalid-argument', 'userId is required.');
+  try {
+    reason = normalizeModerationReason(reason, 'reason');
+  } catch (error) {
+    throw new HttpsError('invalid-argument', error.message);
+  }
   if (userId === request.auth.uid) throw new HttpsError('failed-precondition', 'You cannot delete your own account from the admin console.');
   if (userId === PLATFORM_OWNER_UID) throw new HttpsError('failed-precondition', 'Platform owner account cannot be deleted.');
   const userRef = db.collection('users').doc(userId);
   const userSnap = await userRef.get();
   if (!userSnap.exists) throw new HttpsError('not-found', 'User record was not found.');
   const userData = userSnap.data() || {};
+  const previousRole = sanitizeUserRole(userData.role, 'buyer');
+  const previousSellerStatus = sanitizeSellerStatus(userData.sellerStatus, 'none');
   const ownedDecksSnap = await db.collection('decks').where('ownerId', '==', userId).get();
   if (!ownedDecksSnap.empty) {
     const batch = db.batch();
     ownedDecksSnap.docs.forEach((deckDoc) => {
+      const deckData = deckDoc.data() || {};
       batch.set(deckDoc.ref, {
         isDeleted: true,
         deletedAt: FieldValue.serverTimestamp(),
         deletedBy: actor.uid,
-        deletionReason: reason || 'Removed by admin from moderation console.',
+        deletedByAction: 'user.soft_deleted',
+        deletionReason: reason,
+        moderationSnapshot: {
+          visibility: sanitizeDeckVisibility(deckData.visibility, 'private'),
+          saleStatus: sanitizeDeckSaleStatus(deckData.saleStatus, 'draft'),
+        },
         visibility: 'private',
         saleStatus: 'paused',
         updatedAt: FieldValue.serverTimestamp(),
@@ -1178,36 +1391,149 @@ exports.deleteAdminUser = onCall({ invoker: 'public' }, async (request) => {
     isDeleted: true,
     deletedAt: FieldValue.serverTimestamp(),
     deletedBy: actor.uid,
-    deletionReason: reason || 'Removed by admin from moderation console.',
+    deletedByAction: 'user.soft_deleted',
+    deletionReason: reason,
+    moderationSnapshot: {
+      role: previousRole,
+      sellerStatus: previousSellerStatus,
+    },
     role: 'buyer',
     sellerStatus: 'suspended',
     updatedAt: new Date().toISOString(),
   }, { merge: true });
   try { await admin.auth().updateUser(userId, { disabled: true }); } catch (error) { logger.error('Failed to disable deleted user auth', error); }
-  await writeAdminAuditLog({ actorUid: actor.uid, actorRole: actor.role, actorEmail: actor.email, actorDisplayName: actor.displayName, action: 'user.soft_deleted', targetType: 'user', targetId: userId, targetUserId: userId, before: { role: String(userData.role || 'buyer'), sellerStatus: String(userData.sellerStatus || 'none'), ownedDeckCount: ownedDecksSnap.size }, after: { isDeleted: true }, reason });
+  await writeAdminAuditLog({ actorUid: actor.uid, actorRole: actor.role, actorEmail: actor.email, actorDisplayName: actor.displayName, action: 'user.soft_deleted', targetType: 'user', targetId: userId, targetUserId: userId, before: { role: previousRole, sellerStatus: previousSellerStatus, ownedDeckCount: ownedDecksSnap.size }, after: { isDeleted: true }, reason });
+  await writeUserNotification({ userId, type: 'account', action: 'user.soft_deleted', targetType: 'user', targetId: userId, title: 'Account access removed', body: reason });
   return { status: 'deleted' };
+});
+
+
+exports.restoreAdminUser = onCall({ invoker: 'public' }, async (request) => {
+  const actor = await getAdminActor(request.auth);
+  await enforceRateLimit({ scope: 'admin_destructive_user', actorId: actor.uid, limit: 10, windowMs: 10 * 60 * 1000 });
+  const userId = String(request.data?.userId || '').trim();
+  let reason = String(request.data?.reason || '').trim();
+  if (!userId) throw new HttpsError('invalid-argument', 'userId is required.');
+  try {
+    reason = normalizeModerationReason(reason, 'reason');
+  } catch (error) {
+    throw new HttpsError('invalid-argument', error.message);
+  }
+  const userRef = db.collection('users').doc(userId);
+  const userSnap = await userRef.get();
+  if (!userSnap.exists) throw new HttpsError('not-found', 'User record was not found.');
+  const userData = userSnap.data() || {};
+  if (!Boolean(userData.isDeleted)) throw new HttpsError('failed-precondition', 'User is not deleted.');
+  const snapshot = userData.moderationSnapshot && typeof userData.moderationSnapshot === 'object' ? userData.moderationSnapshot : {};
+  const restoredRole = sanitizeUserRole(snapshot.role, sanitizeUserRole(userData.role, 'buyer'));
+  const restoredSellerStatus = sanitizeSellerStatus(snapshot.sellerStatus, 'none');
+  const ownedDeletedDecksSnap = await db.collection('decks').where('ownerId', '==', userId).where('deletedByAction', '==', 'user.soft_deleted').get();
+  if (!ownedDeletedDecksSnap.empty) {
+    const batch = db.batch();
+    ownedDeletedDecksSnap.docs.forEach((deckDoc) => {
+      const deckData = deckDoc.data() || {};
+      const deckSnapshot = deckData.moderationSnapshot && typeof deckData.moderationSnapshot === 'object' ? deckData.moderationSnapshot : {};
+      batch.set(deckDoc.ref, {
+        isDeleted: false,
+        deletedAt: FieldValue.delete(),
+        deletedBy: FieldValue.delete(),
+        deletedByAction: FieldValue.delete(),
+        deletionReason: FieldValue.delete(),
+        moderationSnapshot: FieldValue.delete(),
+        visibility: sanitizeDeckVisibility(deckSnapshot.visibility, 'private'),
+        saleStatus: sanitizeDeckSaleStatus(deckSnapshot.saleStatus, 'draft'),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+    });
+    await batch.commit();
+  }
+  await userRef.set({
+    isDeleted: false,
+    deletedAt: FieldValue.delete(),
+    deletedBy: FieldValue.delete(),
+    deletedByAction: FieldValue.delete(),
+    deletionReason: FieldValue.delete(),
+    moderationSnapshot: FieldValue.delete(),
+    role: restoredRole,
+    sellerStatus: restoredSellerStatus,
+    updatedAt: new Date().toISOString(),
+  }, { merge: true });
+  try { await admin.auth().updateUser(userId, { disabled: false }); } catch (error) { logger.error('Failed to re-enable restored user auth', error); }
+  await writeAdminAuditLog({ actorUid: actor.uid, actorRole: actor.role, actorEmail: actor.email, actorDisplayName: actor.displayName, action: 'user.restored', targetType: 'user', targetId: userId, targetUserId: userId, before: { isDeleted: true }, after: { role: restoredRole, sellerStatus: restoredSellerStatus, restoredDeckCount: ownedDeletedDecksSnap.size }, reason });
+  await writeUserNotification({ userId, type: 'account', action: 'user.restored', targetType: 'user', targetId: userId, title: 'Account restored', body: reason });
+  return { status: 'restored' };
 });
 
 exports.deleteAdminDeck = onCall({ invoker: 'public' }, async (request) => {
   const actor = await getAdminActor(request.auth);
+  await enforceRateLimit({ scope: 'admin_destructive_deck', actorId: actor.uid, limit: 12, windowMs: 10 * 60 * 1000 });
   const deckId = String(request.data?.deckId || '').trim();
-  const reason = String(request.data?.reason || '').trim();
+  let reason = String(request.data?.reason || '').trim();
   if (!deckId) throw new HttpsError('invalid-argument', 'deckId is required.');
+  try {
+    reason = normalizeModerationReason(reason, 'reason');
+  } catch (error) {
+    throw new HttpsError('invalid-argument', error.message);
+  }
   const deckRef = db.collection('decks').doc(deckId);
   const deckSnap = await deckRef.get();
   if (!deckSnap.exists) throw new HttpsError('not-found', 'Deck was not found.');
   const deckData = deckSnap.data() || {};
+  const previousVisibility = sanitizeDeckVisibility(deckData.visibility, 'private');
+  const previousSaleStatus = sanitizeDeckSaleStatus(deckData.saleStatus, 'draft');
   await deckRef.set({
     isDeleted: true,
     deletedAt: FieldValue.serverTimestamp(),
     deletedBy: actor.uid,
-    deletionReason: reason || 'Removed by admin for policy violation.',
+    deletedByAction: 'deck.soft_deleted',
+    deletionReason: reason,
+    moderationSnapshot: {
+      visibility: previousVisibility,
+      saleStatus: previousSaleStatus,
+    },
     visibility: 'private',
     saleStatus: 'paused',
     updatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
-  await writeAdminAuditLog({ actorUid: actor.uid, actorRole: actor.role, actorEmail: actor.email, actorDisplayName: actor.displayName, action: 'deck.soft_deleted', targetType: 'deck', targetId: deckId, targetUserId: String(deckData.ownerId || ''), before: { ownerId: String(deckData.ownerId || ''), title: String(deckData.title || ''), visibility: String(deckData.visibility || 'private'), saleStatus: String(deckData.saleStatus || 'draft') }, after: { isDeleted: true }, reason });
+  await writeAdminAuditLog({ actorUid: actor.uid, actorRole: actor.role, actorEmail: actor.email, actorDisplayName: actor.displayName, action: 'deck.soft_deleted', targetType: 'deck', targetId: deckId, targetUserId: String(deckData.ownerId || ''), before: { ownerId: String(deckData.ownerId || ''), title: String(deckData.title || ''), visibility: previousVisibility, saleStatus: previousSaleStatus }, after: { isDeleted: true }, reason });
+  await writeUserNotification({ userId: String(deckData.ownerId || ''), type: 'deck', action: 'deck.soft_deleted', targetType: 'deck', targetId: deckId, title: 'Deck removed from marketplace', body: reason });
   return { status: 'deleted' };
+});
+
+
+exports.restoreAdminDeck = onCall({ invoker: 'public' }, async (request) => {
+  const actor = await getAdminActor(request.auth);
+  await enforceRateLimit({ scope: 'admin_destructive_deck', actorId: actor.uid, limit: 12, windowMs: 10 * 60 * 1000 });
+  const deckId = String(request.data?.deckId || '').trim();
+  let reason = String(request.data?.reason || '').trim();
+  if (!deckId) throw new HttpsError('invalid-argument', 'deckId is required.');
+  try {
+    reason = normalizeModerationReason(reason, 'reason');
+  } catch (error) {
+    throw new HttpsError('invalid-argument', error.message);
+  }
+  const deckRef = db.collection('decks').doc(deckId);
+  const deckSnap = await deckRef.get();
+  if (!deckSnap.exists) throw new HttpsError('not-found', 'Deck was not found.');
+  const deckData = deckSnap.data() || {};
+  if (!Boolean(deckData.isDeleted)) throw new HttpsError('failed-precondition', 'Deck is not deleted.');
+  const snapshot = deckData.moderationSnapshot && typeof deckData.moderationSnapshot === 'object' ? deckData.moderationSnapshot : {};
+  const restoredVisibility = sanitizeDeckVisibility(snapshot.visibility, 'private');
+  const restoredSaleStatus = sanitizeDeckSaleStatus(snapshot.saleStatus, 'draft');
+  await deckRef.set({
+    isDeleted: false,
+    deletedAt: FieldValue.delete(),
+    deletedBy: FieldValue.delete(),
+    deletedByAction: FieldValue.delete(),
+    deletionReason: FieldValue.delete(),
+    moderationSnapshot: FieldValue.delete(),
+    visibility: restoredVisibility,
+    saleStatus: restoredSaleStatus,
+    updatedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+  await writeAdminAuditLog({ actorUid: actor.uid, actorRole: actor.role, actorEmail: actor.email, actorDisplayName: actor.displayName, action: 'deck.restored', targetType: 'deck', targetId: deckId, targetUserId: String(deckData.ownerId || ''), before: { isDeleted: true }, after: { visibility: restoredVisibility, saleStatus: restoredSaleStatus }, reason });
+  await writeUserNotification({ userId: String(deckData.ownerId || ''), type: 'deck', action: 'deck.restored', targetType: 'deck', targetId: deckId, title: 'Deck restored', body: reason });
+  return { status: 'restored' };
 });
 
 exports.getAdminDecks = onCall({ invoker: 'public' }, async (request) => {
@@ -1225,9 +1551,6 @@ exports.getAdminDecks = onCall({ invoker: 'public' }, async (request) => {
     }
 
     const data = deckSnap.data() || {};
-    if (Boolean(data.isDeleted)) {
-      return { decks: [] };
-    }
     const createdAtDate = data.createdAt?.toDate ? data.createdAt.toDate() : null;
     const updatedAtDate = data.updatedAt?.toDate ? data.updatedAt.toDate() : null;
     const publishedAtDate = data.publishedAt?.toDate ? data.publishedAt.toDate() : null;
@@ -1286,6 +1609,7 @@ exports.getAdminDecks = onCall({ invoker: 'public' }, async (request) => {
       publishedAt: publishedAtDate ? publishedAtDate.toISOString() : null,
       createdAt: createdAtDate ? createdAtDate.toISOString() : null,
       updatedAt: updatedAtDate ? updatedAtDate.toISOString() : null,
+      deletedAt: data.deletedAt?.toDate ? data.deletedAt.toDate().toISOString() : null,
     };
   });
 
@@ -1294,6 +1618,7 @@ exports.getAdminDecks = onCall({ invoker: 'public' }, async (request) => {
 
 exports.updateAdminDeck = onCall({ invoker: 'public' }, async (request) => {
   const actor = await getAdminActor(request.auth);
+  await enforceRateLimit({ scope: 'admin_update_deck', actorId: actor.uid, limit: 40, windowMs: 10 * 60 * 1000 });
 
   const deckId = String(request.data?.deckId || '').trim();
 
@@ -1364,7 +1689,10 @@ exports.updateAdminDeck = onCall({ invoker: 'public' }, async (request) => {
 exports.getAdminAuditLogs = onCall({ invoker: 'public' }, async (request) => {
   await getAdminActor(request.auth);
   const limitCount = Math.min(100, Math.max(1, Number(request.data?.limit || 60)));
-  const logsSnap = await db.collection('admin_audit_logs').orderBy('createdAt', 'desc').limit(limitCount).get();
+  const queryText = String(request.data?.query || '').trim().toLowerCase();
+  const filter = String(request.data?.filter || 'all').trim();
+  const fetchCount = Math.min(200, Math.max(limitCount, queryText ? limitCount * 3 : limitCount));
+  const logsSnap = await db.collection('admin_audit_logs').orderBy('createdAt', 'desc').limit(fetchCount).get();
   const logs = logsSnap.docs.map((docSnap) => {
     const data = docSnap.data() || {};
     const createdAtDate = data.createdAt?.toDate ? data.createdAt.toDate() : null;
@@ -1383,7 +1711,32 @@ exports.getAdminAuditLogs = onCall({ invoker: 'public' }, async (request) => {
       after: data.after && typeof data.after === 'object' ? data.after : {},
       createdAt: createdAtDate ? createdAtDate.toISOString() : null,
     };
-  });
+  }).filter((log) => {
+    if (filter === 'recovery' && !log.action.includes('soft_deleted') && !log.action.includes('restored')) {
+      return false;
+    }
+    if (filter === 'reviews' && !log.action.includes('reviewed')) {
+      return false;
+    }
+    if (filter === 'updates' && log.action.includes('reviewed')) {
+      return false;
+    }
+    if (!queryText) {
+      return true;
+    }
+
+    const haystack = [
+      log.action,
+      log.targetType,
+      log.targetId,
+      log.targetUserId,
+      log.actorDisplayName,
+      log.actorEmail,
+      log.reason,
+    ].join(' ').toLowerCase();
+
+    return haystack.includes(queryText);
+  }).slice(0, limitCount);
   return { logs };
 });
 
@@ -1675,11 +2028,14 @@ exports.getAdminWithdrawalRequestDetail = onCall({ invoker: 'public' }, async (r
 
 exports.reviewWithdrawalRequest = onCall({ invoker: 'public' }, async (request) => {
   const actor = await getAdminActor(request.auth);
+  await enforceRateLimit({ scope: 'admin_review_withdrawal', actorId: actor.uid, limit: 25, windowMs: 10 * 60 * 1000 });
 
   const requestId = String(request.data?.requestId || '');
   const action = String(request.data?.action || '');
   const reviewReason = String(request.data?.reviewReason || request.data?.rejectionReason || '').trim();
   const receiptUrl = String(request.data?.receiptUrl || '').trim();
+  let requestUserId = '';
+  let withdrawalAmount = 0;
 
   if (!requestId || !['approve', 'reject', 'mark_paid'].includes(action)) {
     throw new HttpsError('invalid-argument', 'requestId and valid action are required.');
@@ -1701,6 +2057,8 @@ exports.reviewWithdrawalRequest = onCall({ invoker: 'public' }, async (request) 
     }
 
     const requestData = requestSnap.data() || {};
+    requestUserId = String(requestData.userId || '');
+    withdrawalAmount = Number(requestData.amount || 0);
     const walletRef = db.collection('wallets').doc(String(requestData.userId || ''));
     const transactionRef = db.collection('wallet_transactions').doc(String(requestData.transactionId || ''));
     const [walletSnap, walletTransactionSnap] = await Promise.all([
@@ -1715,17 +2073,27 @@ exports.reviewWithdrawalRequest = onCall({ invoker: 'public' }, async (request) 
     const walletData = walletSnap.data() || {};
     const pendingWithdrawalBalance = Number(walletData.pendingWithdrawalBalance || 0);
     const amount = Number(requestData.amount || 0);
-    const nextPendingWithdrawalBalance = Math.max(0, pendingWithdrawalBalance - amount);
     const currentStatus = String(requestData.status || 'pending');
     previousWithdrawalStatus = currentStatus;
 
+    let reviewResult;
+    try {
+      reviewResult = evaluateWithdrawalReview({
+        action,
+        currentStatus,
+        amount,
+        pendingWithdrawalBalance,
+        receiptUrl,
+        existingReceiptUrl: String(requestData.receiptUrl || ''),
+      });
+    } catch (error) {
+      const code = error.message.includes('receipt') ? 'invalid-argument' : 'failed-precondition';
+      throw new HttpsError(code, error.message);
+    }
+
+    nextWithdrawalStatus = reviewResult.nextWithdrawalStatus;
+
     if (action === 'approve') {
-      if (currentStatus !== 'pending') {
-        throw new HttpsError('failed-precondition', 'Only pending withdrawals can be approved.');
-      }
-
-      nextWithdrawalStatus = 'approved';
-
       transaction.update(requestRef, {
         status: 'approved',
         rejectionReason: '',
@@ -1737,22 +2105,16 @@ exports.reviewWithdrawalRequest = onCall({ invoker: 'public' }, async (request) 
     }
 
     if (action === 'reject') {
-      if (!['pending', 'approved'].includes(currentStatus)) {
-        throw new HttpsError('failed-precondition', 'This withdrawal can no longer be rejected.');
-      }
-
       transaction.update(walletRef, {
-        availableBalance: FieldValue.increment(amount),
-        pendingWithdrawalBalance: nextPendingWithdrawalBalance,
+        availableBalance: FieldValue.increment(reviewResult.walletAvailableIncrement),
+        pendingWithdrawalBalance: reviewResult.nextPendingWithdrawalBalance,
         updatedAt: FieldValue.serverTimestamp(),
       });
 
       transaction.update(transactionRef, {
-        status: 'failed',
+        status: reviewResult.nextTransactionStatus,
         updatedAt: FieldValue.serverTimestamp(),
       });
-
-      nextWithdrawalStatus = 'rejected';
 
       transaction.update(requestRef, {
         status: 'rejected',
@@ -1764,32 +2126,20 @@ exports.reviewWithdrawalRequest = onCall({ invoker: 'public' }, async (request) 
       return;
     }
 
-    if (currentStatus !== 'approved') {
-      throw new HttpsError('failed-precondition', 'Only approved withdrawals can be marked paid.');
-    }
-
-    const nextReceiptUrl = receiptUrl || String(requestData.receiptUrl || '');
-
-    if (!nextReceiptUrl) {
-      throw new HttpsError('invalid-argument', 'Upload a transfer receipt before marking this withdrawal paid.');
-    }
-
     transaction.update(walletRef, {
-      pendingWithdrawalBalance: nextPendingWithdrawalBalance,
-      totalWithdrawn: FieldValue.increment(amount),
+      pendingWithdrawalBalance: reviewResult.nextPendingWithdrawalBalance,
+      totalWithdrawn: FieldValue.increment(reviewResult.totalWithdrawnIncrement),
       updatedAt: FieldValue.serverTimestamp(),
     });
 
     transaction.update(transactionRef, {
-      status: 'paid',
+      status: reviewResult.nextTransactionStatus,
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    nextWithdrawalStatus = 'paid';
-
     transaction.update(requestRef, {
       status: 'paid',
-      receiptUrl: nextReceiptUrl,
+      receiptUrl: reviewResult.nextReceiptUrl,
       paidAt: FieldValue.serverTimestamp(),
       reviewedBy: request.auth.uid,
       reviewedAt: FieldValue.serverTimestamp(),
@@ -1831,6 +2181,7 @@ exports.purchaseDeck = onCall({ invoker: 'public' }, async (request) => {
   }
 
   const buyerId = request.auth.uid;
+  await enforceRateLimit({ scope: 'user_purchase_deck', actorId: buyerId, limit: 8, windowMs: 2 * 60 * 1000 });
   const deckRef = db.collection('decks').doc(deckId);
   const notesQuery = db.collection('decks').doc(deckId).collection('notes');
   const buyerRef = db.collection('users').doc(buyerId);
@@ -1867,27 +2218,30 @@ exports.purchaseDeck = onCall({ invoker: 'public' }, async (request) => {
     }
 
     const deckData = deckSnap.data() || {};
-    const sellerId = String(deckData.ownerId || '');
-    const priceCoins = Math.max(0, Math.round(Number(deckData.priceCoins || 0)));
     const isPaid = Boolean(deckData.isPaid);
-    const saleStatus = String(deckData.saleStatus || 'draft');
-    const visibility = String(deckData.visibility || 'private');
     const deckTitle = String(deckData.title || 'Untitled Deck');
 
-    if (!sellerId) {
-      throw new HttpsError('failed-precondition', 'Deck seller is missing.');
-    }
+    const buyerWalletData = buyerWalletSnap.data() || {};
+    const buyerAvailableBalance = Number(buyerWalletData.availableBalance || 0);
+    let sellerId = '';
+    let amount = 0;
+    let platformFeeCoins = 0;
+    let sellerAmountCoins = 0;
 
-    if (sellerId === buyerId) {
-      throw new HttpsError('failed-precondition', 'You cannot buy your own deck.');
-    }
-
-    if (purchaseSnap.exists) {
-      throw new HttpsError('failed-precondition', 'You already own this deck.');
-    }
-
-    if (saleStatus !== 'listed' || visibility !== 'public') {
-      throw new HttpsError('failed-precondition', 'This deck is no longer available for purchase.');
+    try {
+      const purchasePlan = computePurchaseAmounts({
+        deckData,
+        buyerId,
+        buyerAvailableBalance,
+        purchaseExists: purchaseSnap.exists,
+        platformFeePercent: PLATFORM_FEE_PERCENT,
+      });
+      sellerId = purchasePlan.sellerId;
+      amount = purchasePlan.amount;
+      platformFeeCoins = purchasePlan.platformFeeCoins;
+      sellerAmountCoins = purchasePlan.sellerAmountCoins;
+    } catch (error) {
+      throw new HttpsError('failed-precondition', error.message);
     }
 
     const sellerWalletRef = db.collection('wallets').doc(sellerId);
@@ -1896,16 +2250,6 @@ exports.purchaseDeck = onCall({ invoker: 'public' }, async (request) => {
       transaction.get(sellerWalletRef),
       transaction.get(platformWalletRef),
     ]);
-
-    const buyerWalletData = buyerWalletSnap.data() || {};
-    const buyerAvailableBalance = Number(buyerWalletData.availableBalance || 0);
-    const amount = isPaid ? priceCoins : 0;
-    const platformFeeCoins = amount > 0 ? Number(((amount * PLATFORM_FEE_PERCENT) / 100).toFixed(2)) : 0;
-    const sellerAmountCoins = Math.max(0, Number((amount - platformFeeCoins).toFixed(2)));
-
-    if (buyerAvailableBalance < amount) {
-      throw new HttpsError('failed-precondition', 'Insufficient coin balance.');
-    }
 
     if (!sellerWalletSnap.exists) {
       transaction.set(sellerWalletRef, walletDefaults(sellerId));
@@ -2062,4 +2406,27 @@ exports.purchaseDeck = onCall({ invoker: 'public' }, async (request) => {
   });
 
   return result;
+});
+
+exports.cleanupSystemRetention = onSchedule({ schedule: 'every 24 hours', timeZone: 'Asia/Bangkok', region: 'us-central1' }, async () => {
+  const policies = createRetentionPolicies(new Date());
+
+  const [rateLimitCount, analyticsCount, auditCount] = await Promise.all([
+    deleteDocsBefore(policies.rateLimits),
+    deleteDocsBefore(policies.analyticsEvents),
+    deleteDocsBefore(policies.adminAuditLogs),
+  ]);
+
+  logger.info('Completed retention cleanup', {
+    rateLimitCount,
+    analyticsCount,
+    auditCount,
+  });
+
+  return {
+    status: 'completed',
+    rateLimitCount,
+    analyticsCount,
+    auditCount,
+  };
 });

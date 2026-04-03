@@ -47,5 +47,21 @@ service firebase.storage {
           )
         );
     }
+
+    match /deck_covers/{userId}/{deckId}/{fileName} {
+      allow read: if signedIn();
+      allow write: if isSelf(userId)
+        && request.resource != null
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    match /profile_photos/{userId}/{fileName} {
+      allow read: if signedIn();
+      allow write: if isSelf(userId)
+        && request.resource != null
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
   }
 }

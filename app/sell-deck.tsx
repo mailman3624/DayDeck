@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { useFocusEffect } from '@react-navigation/native';
 import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -38,6 +39,7 @@ export default function SellDeckScreen() {
   const [priceCoins, setPriceCoins] = useState('49');
 
   const canSell = profile?.sellerStatus === 'verified' && ['seller', 'admin'].includes(profile?.role || '');
+  const isPurchasedDeck = Boolean(deck?.sourceDeckId);
 
   const loadDeck = useCallback(async () => {
     if (!deckId) {
@@ -87,7 +89,7 @@ export default function SellDeckScreen() {
   );
 
   const parsedPrice = useMemo(() => Number(priceCoins || '0'), [priceCoins]);
-  const publishDisabled = !canSell || saving || !deck || deck.noteCount <= 0 || !deck.title.trim() || (isPaid && (!Number.isFinite(parsedPrice) || parsedPrice <= 0));
+  const publishDisabled = !canSell || saving || !deck || isPurchasedDeck || deck.noteCount <= 0 || !deck.title.trim() || (isPaid && (!Number.isFinite(parsedPrice) || parsedPrice <= 0));
 
   const handlePublish = useCallback(async () => {
     if (!deck || !user) {
@@ -96,6 +98,11 @@ export default function SellDeckScreen() {
 
     if (!canSell) {
       Alert.alert('Seller verification required', 'Verify your seller account before publishing paid decks.');
+      return;
+    }
+
+    if (deck.sourceDeckId) {
+      Alert.alert('Resale unavailable', 'Purchased decks cannot be listed for sale again.');
       return;
     }
 
@@ -206,6 +213,7 @@ export default function SellDeckScreen() {
         {deck ? (
           <>
             <View style={styles.heroCard}>
+              {deck.coverImageUrl ? <Image source={{ uri: deck.coverImageUrl }} style={styles.heroImage} contentFit="cover" /> : null}
               <View style={styles.heroBadge}>
                 <Ionicons name="sparkles-outline" size={14} color="#0A4D8C" />
                 <Text style={styles.heroBadgeText}>Creator storefront</Text>
@@ -229,7 +237,12 @@ export default function SellDeckScreen() {
               </View>
             </View>
 
-            {!canSell ? (
+            {isPurchasedDeck ? (
+              <View style={styles.noticeCard}>
+                <Text style={styles.noticeTitle}>Resale unavailable</Text>
+                <Text style={styles.noticeCopy}>This deck came from a marketplace purchase, so it stays available for study in your library but cannot be listed for sale again.</Text>
+              </View>
+            ) : !canSell ? (
               <View style={styles.noticeCard}>
                 <Text style={styles.noticeTitle}>Seller verification required</Text>
                 <Text style={styles.noticeCopy}>You can keep building decks now. Complete seller verification before publishing paid listings.</Text>
@@ -356,7 +369,8 @@ const styles = StyleSheet.create({
   headerTitle: { marginTop: 2, fontSize: 24, fontFamily: Typography.roundedBold, color: '#0B2447' },
   headerChip: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 7, backgroundColor: '#FFFFFF' },
   headerChipText: { fontSize: 12, fontFamily: Typography.roundedBold, color: '#0A4D8C' },
-  heroCard: { borderRadius: 30, padding: 22, backgroundColor: '#5AA9FF' },
+  heroCard: { borderRadius: 30, padding: 22, backgroundColor: '#5AA9FF', gap: 16 },
+  heroImage: { width: '100%', height: 200, borderRadius: 22, backgroundColor: '#DCEEFF' },
   heroBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: '#EAF5FF' },
   heroBadgeText: { fontSize: 12, fontFamily: Typography.roundedBold, color: '#0A4D8C' },
   heroTitle: { marginTop: 18, fontSize: 28, lineHeight: 34, fontFamily: Typography.roundedBold, color: '#0B2447' },
